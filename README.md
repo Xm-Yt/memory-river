@@ -112,7 +112,7 @@ memory-river/
 环境要求：**Node.js >= 20.0.0**。核心字面/标签召回与上下文拼装无需安装任何 npm 依赖即可直接运行：
 
 ```bash
-git clone https://github.com/your-org/memory-river.git
+git clone https://github.com/Xm-Yt/memory-river.git
 cd memory-river
 cp .env.example .env
 node examples/quickstart.mjs

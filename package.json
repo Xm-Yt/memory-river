@@ -27,12 +27,12 @@
     "context-engineering"
   ],
   "license": "MIT",
-  "author": "xingmengyingtong7",
+  "author": "Xm-Yt",
   "repository": {
     "type": "git",
-    "url": "https://github.com/xingmengyingtong7/memory-river.git"
+    "url": "https://github.com/Xm-Yt/memory-river.git"
   },
-  "homepage": "https://github.com/xingmengyingtong7/memory-river#readme",
+  "homepage": "https://github.com/Xm-Yt/memory-river#readme",
   "engines": {
     "node": ">=20.0.0"
   },

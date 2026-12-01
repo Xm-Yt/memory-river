@@ -1,84 +1,77 @@
 <div align="center">
 
-# Memory River (记忆长河) v0.2.1
+[![中文](https://img.shields.io/badge/%E4%B8%AD%E6%96%87-ff7aa8?style=for-the-badge)](#中文)
+[![English](https://img.shields.io/badge/English-c084fc?style=for-the-badge)](#english)
+[![Quickstart](https://img.shields.io/badge/Quickstart-f472b6?style=for-the-badge)](#quickstart)
 
-**轻量级、带生命周期管理的对话式 AI 经历记忆与上下文拼装引擎**
+<br/>
 
-[![CI](https://github.com/xingmengyingtong7/memory-river/actions/workflows/ci.yml/badge.svg)](https://github.com/xingmengyingtong7/memory-river/actions/workflows/ci.yml)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Release](https://img.shields.io/badge/version-v0.2.1-orange.svg)](https://github.com/xingmengyingtong7/memory-river/releases)
+<img src="assets/hero-banner.svg" alt="Memory River Hero Banner" width="100%" />
 
-[中文](#中文) | [English](#english)
+<br/>
+
+![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-ff8fb8?style=flat-square&logo=node.js&logoColor=white)
+![ESM](https://img.shields.io/badge/Module-Pure%20ESM-c084fc?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT-fb7185?style=flat-square)
+![Zero-Dep Core](https://img.shields.io/badge/Core-Zero--Dependency-f472b6?style=flat-square)
+
+**Everything Flows, Nothing Hallucinates · 让长期记忆像樱花河一样温柔流动与沉淀**
+
+*一个轻量、带生命周期管理的经历记忆与上下文拼装引擎*
+
+[![Run Demo](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C_Quickstart-ff7aa8?style=for-the-badge)](#quickstart)
+[![Architecture](https://img.shields.io/badge/%E6%9E%B6%E6%9E%84%E6%95%B0%E6%8D%AE%E6%B5%81-ffe4f0?style=for-the-badge)](#architecture)
+[![Env Config](https://img.shields.io/badge/%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F-f3e8ff?style=for-the-badge)](#config)
 
 </div>
 
 ---
 
 <a id="中文"></a>
-## 中文
 
-**Memory River（记忆长河）** 是一个面向对话式 AI 的轻量级、带生命周期管理的经历记忆与上下文拼装引擎。基于纯 Node.js ESM 与只追加（append-only）JSONL 账本构建，将长期记忆抽象为围绕核心人设（主河道 `MAIN-RIVER.md`）流动的“支流（Tributaries）”，支持时间衰减、双向共识截流（damped）、免疫保护（immune）、可选的本地语义向量检索、云端 Rerank 精排以及轮后 LLM 判定核验。
+<img src="assets/sec-intro.svg" alt="INTRO | 简介" width="100%" />
 
-### 架构与数据流
+**Memory River（记忆长河）** 是一个面向对话式 AI 的轻量级、带生命周期管理的经历记忆与上下文拼装引擎。基于纯 Node.js ESM 与只追加（append-only）JSONL 账本构建，无需外部向量数据库即可运行。
+
+它将核心人设视作奔流不息的**主河道（Main River）**，将一次次具体的对话经历、约定与偏好抽象为汇入其中的**支流（Tributaries）**——每条支流都有自己的情绪峰值、重要度、时间衰减半衰期与生命周期状态，让 AI 既“记得住重点”，也懂得在双方翻篇后“体面地放手”。
+
+<br/>
+
+<img src="assets/sec-features.svg" alt="FEATURES | 核心能力" width="100%" />
+
+| 能力模块 | 核心机制与设计亮点 |
+|---|---|
+| **生命周期状态机** | 支流支持 `active` / `damped` / `archived` 三态流转。当用户与助手就某件事达成明确的翻篇或解决共识后，支流标记为 `damped`（截流），不再主动唤醒。 |
+| **时间衰减与免疫策略** | 综合字面/语义相关度、重要度、情绪峰值与指数半衰期计算召回优先级；核心偏好与里程碑可设为 `immune`（免疫衰减），并受单会话/全局配额上限约束。 |
+| **三档渐进式开关** | 支持 `off` / `shadow` / `active` 三档模式。`shadow` 模式仅执行 dry-run 检索与判定并写入审计日志，验证稳定后再切入 `active`。 |
+| **前缀缓存友好的拼装** | `composeRiver()` 采用滞回窗口锚点（`RECENT_CHAR_LOW_WATER` / `RECENT_CHAR_HIGH_WATER`）分批滑动近期对话，最大化保护 LLM Prefix Caching 命中率。 |
+| **防编造本地逐字核验** | 轮后 LLM 判定（`river-judge-llm.mjs`）与每日支流沉淀（`river-ingest.mjs`）均强制要求输出原话片段，并在本地与真实对话原文逐字比对，未命中即丢弃。 |
+| **可选语义与精排管线** | 支持本地 ONNX 向量（`@huggingface/transformers`）、兼容 `/v1/rerank` 的云端精排及冷归档回查，全程受严格检索耗时预算（`RIVER_RETRIEVAL_BUDGET_MS`）熔断保护。 |
+
+<br/>
+
+<a id="architecture"></a>
+<img src="assets/sec-arch.svg" alt="ARCHITECTURE | 架构与数据流" width="100%" />
 
 ```mermaid
 flowchart TD
-    U["用户消息 + 会话 ID"] --> R["召回管线 (river-recall.mjs)"]
+    U["用户消息 + 会话 ID"] --> R["热河道召回 (river-recall.mjs)"]
     S[("river-state.jsonl (river-store.mjs)")] --> R
-    R -->|"可选：本地向量 + Rerank + 冷归档"| C["上下文拼装器 (river-bridge.mjs)"]
-    P["MAIN-RIVER.md (核心人设)"] --> C
-    C -->|"带 Token 预算的 Prompt"| LLM["主对话模型"]
+    R -->|"可选：本地向量 + 云端 Rerank + 冷归档"| C["上下文拼装 (river-bridge.mjs)"]
+    P["MAIN-RIVER.md (主河道核心人设)"] --> C
+    C -->|"Token 预算裁剪 + 前缀缓存锚点"| LLM["主对话模型"]
     LLM -->|"助手回复"| J["轮后判定 (river-judge.mjs / river-judge-llm.mjs)"]
-    J -->|"本地逐字原话核验"| S
-    L[("每日对话记录")] -->|"异步批处理"| I["支流提炼 (river-ingest.mjs)"]
-    I -->|"原话核验 + 去重"| S
-```
-
-### 核心特性
-
-- **支流生命周期管理（`active` / `damped` / `archived`）**：记忆不会无脑删除，也不会无限复读。当用户与助手就某件事达成明确的翻篇/解决共识后，支流会被标记为 `damped`（截流），不再主动进入上下文。
-- **时间衰减与免疫策略（`slow` / `immune`）**：综合相关度、重要度、情绪峰值与指数半衰期计算召回分；支持为高价值偏好与里程碑设置 `immune`（免疫衰减）策略，并受单会话与全局配额上限约束。
-- **三档渐进式开关（`off` / `shadow` / `active`）**：支持在 `shadow` 影子模式下只做 dry-run 审计而不改动账本，验证稳定后再切入 `active`。
-- **前缀缓存友好的上下文拼装（Prefix Caching）**：通过滞回窗口锚点（`RECENT_CHAR_LOW_WATER` / `RECENT_CHAR_HIGH_WATER`）分批滑动近期对话，保持提示词前缀字节级稳定。
-- **防编造本地逐字核验**：轮后状态判定（`river-judge-llm.mjs`）与每日支流沉淀（`river-ingest.mjs`）均强制要求输出原话片段，并在本地与真实对话原文逐字比对，未命中则直接丢弃。
-- **可选语义检索与精排管线**：支持本地 ONNX 向量（`@huggingface/transformers`）、兼容 `/v1/rerank` 的云端精排及冷归档回查，并受严格检索超时预算（`RIVER_RETRIEVAL_BUDGET_MS`）保护。
-
-### 快速开始
-
-环境要求：**Node.js >= 20.0.0**（核心字面/标签召回与上下文拼装**零外部依赖**即可运行）。
-
-```bash
-git clone https://github.com/xingmengyingtong7/memory-river.git
-cd memory-river
-cp .env.example .env
-node examples/quickstart.mjs
+    J -->|"逐字核验原话后更新状态"| S
+    L[("每日对话流水")] -->|"异步批处理提炼"| I["支流沉淀 (river-ingest.mjs)"]
+    I -->|"原话核验 + 摘要去重"| S
 ```
 
 <details>
-<summary>点击查看 <code>quickstart.mjs</code> 运行输出示例</summary>
-
-```text
-=== 1. Recall Tributaries ===
-Query: 周末打算去森林步道徒步，顺便喝杯手冲耶加雪菲，之前那个上线加班的事就别提啦
-Active matched tributaries: 2
-  - [trib-20261110-coffee01] score=0.732 policy=immune tags=["咖啡","手冲","耶加雪菲","偏好"]
-    summary: 用户周末早上习惯喝手冲浅烘耶加雪菲，不喜欢加糖或奶精。
-  - [trib-20261115-hiking02] score=0.493 policy=slow tags=["爬山","徒步","周末计划","相机"]
-    summary: 约好下个晴朗的周六去城郊森林步道徒步，顺便带微单拍秋叶。
-
-=== 2. Compose River Context ===
-Mode: active
-Sections: 主河道(175 chars), 眼前(41 chars), 近几轮(19 chars), 记忆支流(189 chars), 时间(24 chars), 这一句(64 chars)
-Recalled items injected: 2
-```
-
-</details>
-
-### 仓库结构
+<summary><b>展开查看完整仓库目录结构</b></summary>
 
 ```text
 memory-river/
+├── assets/                        # README 视觉资源（Hero Banner 与分节头图）
 ├── src/
 │   ├── river-bridge.mjs           # 核心桥接与上下文拼装（composeRiver / runRiverPostTurn）
 │   ├── river-store.mjs            # JSONL 状态账本、文件锁与原子写入
@@ -106,64 +99,71 @@ memory-river/
 └── package.json
 ```
 
-### 环境变量
+</details>
 
-完整配置说明请参考 [`.env.example`](.env.example)：
+<br/>
 
-| 变量名 | 默认值 | 说明 |
-|---|---|---|
-| `RIVER_DATA_DIR` | `./data` | 运行时数据根目录 |
-| `RIVER_ROOT` | `./data/river` | 存放 `river-state.jsonl` 与审计日志的目录 |
-| `RIVER_MODE` | `off` | 全局模式开关：`off` \| `shadow` \| `active` |
-| `RIVER_SEMANTIC` | `off` | 本地向量语义召回开关 |
-| `RIVER_RERANK` | `off` | 云端 Rerank 精排开关 |
-| `RIVER_COLD_ARCHIVE` | `off` | 冷归档回查开关 |
-| `RIVER_LLM_BASE_URL` | `https://api.deepseek.com/chat/completions` | 判定/提炼用 OpenAI 兼容接口地址 |
-| `RIVER_LLM_MODEL` | `deepseek-chat` | 轮后判定与支流提炼模型 ID |
-| `RIVER_LLM_API_KEY` | *(空)* | 判定/提炼 LLM API 密钥 |
-| `RIVER_RERANK_BASE_URL` | `https://api.siliconflow.cn/v1/rerank` | Rerank API 地址 |
-| `RIVER_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Rerank 模型 ID |
-| `RIVER_RERANK_API_KEY` | *(空)* | Rerank API 密钥 |
-| `RIVER_EMBED_MODEL` | `Xenova/bge-small-zh-v1.5` | 本地 ONNX 向量模型 |
-| `RIVER_RETRIEVAL_BUDGET_MS` | `1200` | 检索阶段最大耗时预算（毫秒） |
-| `RIVER_ASSISTANT_NAME` | `Assistant` | 拼装历史中的助手称呼 |
-| `RIVER_USER_NAME` | `User` | 拼装历史中的用户称呼 |
+<a id="quickstart"></a>
+<a id="config"></a>
+<img src="assets/sec-quickstart.svg" alt="QUICKSTART | 快速开始" width="100%" />
 
----
+### 运行示例（零外部依赖）
 
-<a id="english"></a>
-## English
-
-**Memory River** is a lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI. Built with pure Node.js ESM modules and append-only JSONL ledgers, it models memories as "tributaries" flowing alongside a core persona ("Main River") — complete with time-decay, bilateral-consensus damping, immune protection, optional local semantic vector recall, cloud reranking, and post-turn LLM verification.
-
-### Key Features
-
-- **Lifecycle-Aware Tributaries (`active` / `damped` / `archived`)**: Memories aren't blindly deleted or endlessly repeated. Once both user and assistant reach a bilateral consensus that an event is resolved or closed, the tributary is marked `damped` and filtered from active recall.
-- **Time Decay & Immune Policy (`slow` / `immune`)**: Combines relevance, importance, emotional peak, and exponential half-life decay, with configurable per-conversation and global `immune` caps for core preferences and milestones.
-- **Three-Tier Rollout Modes (`off` / `shadow` / `active`)**: Safely evaluate recall and post-turn state transitions in `shadow` (dry-run audit) mode before enabling `active` state mutations.
-- **Prefix-Caching Friendly Prompt Composition**: Uses hysteresis-based recent-window anchoring (`RECENT_CHAR_LOW_WATER` / `RECENT_CHAR_HIGH_WATER`) and deterministic section ordering to maximize LLM prefix cache hit rates.
-- **Anti-Hallucination Local Verification**: Post-turn LLM judgments (`recalled` / `damped`) and daily tributary extraction (`river-ingest.mjs`) require verbatim quotes verified against the actual turn transcript.
-- **Optional Semantic & Rerank Pipeline**: Supports local ONNX embeddings (`@huggingface/transformers`), optional cloud `/v1/rerank`, and cold-archive fallback within a strict retrieval latency budget (`RIVER_RETRIEVAL_BUDGET_MS`).
-
-### Quickstart
-
-Requirements: **Node.js >= 20.0.0** (zero external dependencies required for the core lexical/tag recall & composition demo).
+环境要求：**Node.js >= 20.0.0**。核心字面/标签召回与上下文拼装无需安装任何 npm 依赖即可直接运行：
 
 ```bash
-git clone https://github.com/xingmengyingtong7/memory-river.git
+git clone https://github.com/your-org/memory-river.git
 cd memory-river
 cp .env.example .env
 node examples/quickstart.mjs
 ```
 
+### 环境变量说明
+
+完整模板请见 [`.env.example`](.env.example)：
+
+| 变量名 | 默认值 | 说明 |
+|---|---|---|
+| `RIVER_DATA_DIR` | `./data` | 运行时数据根目录 |
+| `RIVER_ROOT` | `./data/river` | 存放 `river-state.jsonl` 与审计日志的目录 |
+| `RIVER_MODE` | `off` | 总开关：`off` \| `shadow` \| `active` |
+| `RIVER_SEMANTIC` | `off` | 本地向量语义召回开关 |
+| `RIVER_RERANK` | `off` | 云端 Rerank 精排开关 |
+| `RIVER_COLD_ARCHIVE` | `off` | 冷归档回查开关 |
+| `RIVER_LLM_BASE_URL` | `https://api.deepseek.com/chat/completions` | 轮后判定与支流提炼使用的 OpenAI 兼容接口 |
+| `RIVER_LLM_MODEL` | `deepseek-chat` | 判定与提炼模型名 |
+| `RIVER_LLM_API_KEY` | *(空)* | 判定与提炼模型 API Key |
+| `RIVER_RERANK_BASE_URL` | `https://api.siliconflow.cn/v1/rerank` | Rerank API 地址 |
+| `RIVER_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Rerank 模型名 |
+| `RIVER_RERANK_API_KEY` | *(空)* | Rerank API Key |
+| `RIVER_EMBED_MODEL` | `Xenova/bge-small-zh-v1.5` | 本地 ONNX 嵌入模型（需安装 `@huggingface/transformers`） |
+| `RIVER_RETRIEVAL_BUDGET_MS` | `1200` | 检索阶段硬超时预算（毫秒） |
+| `RIVER_ASSISTANT_NAME` | `Assistant` | 拼装历史时的助手称呼 |
+| `RIVER_USER_NAME` | `User` | 拼装历史时的用户称呼 |
+
 ---
 
-### 开源协议 / License
+<a id="english"></a>
 
-[MIT License](LICENSE)
+## English Overview
+
+**Memory River** is a lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with pure Node.js ESM and append-only JSONL ledgers.
+
+- **Lifecycle-Aware Tributaries (`active` / `damped` / `archived`)**: Once both user and assistant agree an event is resolved, it is marked `damped` and filtered from active recall.
+- **Time Decay & Immune Policy**: Combines relevance, importance, emotional peak, and exponential half-life decay with per-conversation/global `immune` caps.
+- **Prefix-Caching Friendly**: Uses hysteresis-based recent-window anchoring to keep prompt prefixes byte-stable across turns.
+- **Verbatim Quote Verification**: Post-turn LLM judges and daily ingest extractors must supply exact quotes verified locally against real transcripts.
+
+Run the zero-dependency demo:
+
+```bash
+node examples/quickstart.mjs
+```
 
 ---
 
-### Related Project / 相关项目
+<div align="center">
 
-- [Live Voice Gateway](https://github.com/xingmengyingtong7/live-voice-gateway) — 低延迟全双工实时语音通话网关 / Low-latency full-duplex real-time voice call gateway with WebAudio AudioWorklet client and memory lifecycle hooks.
+Released under the [MIT License](LICENSE).
+
+</div>

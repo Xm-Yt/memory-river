@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Secrets & local env
+.env
+.env.*
+!.env.example
+*.key
+*secret*
+*token*
+
+# Runtime data & memory ledgers
+data/
+*.jsonl
+!examples/*.jsonl
+*.bin
+*.bak*
+*.log
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,420 @@
+/**
+ * 记忆长河 · 新支流自动沉淀管线 (river-ingest.mjs)
+ *
+ * 职责与护栏：
+ *   1. 从指定日期的对话流水中，克制提炼真正值得长期记住的新支流（每天最多 0~3 条，宁缺毋滥）。
+ *   2. 从环境变量读取 OpenAI 兼容 LLM 配置（RIVER_LLM_BASE_URL / RIVER_LLM_MODEL / RIVER_LLM_API_KEY），不挂载 tools，25 秒超时熔断。
+ *   3. 本地硬核验：
+ *      - `quote` 必须能在当天真实对话原文中核验命中（防编造原话）；
+ *      - `importance >= 3` 且 `emotion_peak >= 0.45` 且 `summary` >= 10 字；
+ *      - 与现有 `river-state.jsonl` 中的支流做 来源 ID 与摘要去重，绝不重复建已有支流。
+ *   4. 按会话和日期复核配额、去重和处理进度。提交后按需刷新向量。
+ */
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { writeAtomicText } from './lib/atomic-text.mjs';
+
+import { createRiverStore, enqueueWrite } from './river-store.mjs';
+import { isTributaryExpired } from './river-recall.mjs';
+import { resolveProductionRiverRoot } from './river-bridge.mjs';
+import { refreshRiverVectorCache } from './river-semantic.mjs';
+
+const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
+const DEFAULT_LLM_BASE_URL = 'https://api.deepseek.com/chat/completions';
+const DEFAULT_LLM_MODEL = 'deepseek-chat';
+const MAX_TRANSCRIPT_CHARS = 16000;
+
+function formatLocalIso(ms) {
+  const d = new Date(Number(ms) || Date.now());
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}+08:00`;
+}
+
+function normalizeForQuoteMatch(text) {
+  return String(text ?? '')
+    .replace(/[\s\u3000]+/g, '')
+    .replace(/[“”"'‘’`]/g, '')
+    .trim();
+}
+
+function digest(parts) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+function summaryBigrams(text) {
+  const clean = String(text ?? '').replace(/[^\u4e00-\u9fffA-Za-z0-9]/g, '').toLowerCase();
+  const set = new Set();
+  for (let i = 0; i < clean.length - 1; i += 1) set.add(clean.slice(i, i + 2));
+  return set;
+}
+
+function jaccardBigrams(a, b) {
+  const sa = summaryBigrams(a);
+  const sb = summaryBigrams(b);
+  if (!sa.size || !sb.size) return 0;
+  let inter = 0;
+  for (const x of sa) if (sb.has(x)) inter += 1;
+  return inter / (sa.size + sb.size - inter);
+}
+
+async function readIngestState(filePath) {
+  try {
+    const parsed = JSON.parse(await readFile(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Invalid river ingest state');
+    }
+    return parsed;
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+function isUpToDate(progress, messages, minNewMessages, force, turnKey) {
+  if (turnKey && progress?.applied_turn_keys?.includes(turnKey)) return true;
+  if (!progress || force) return false;
+  if (!Array.isArray(progress.processed_messages)) {
+    return messages.length - Number(progress.processedCount || 0) < minNewMessages;
+  }
+  const processed = new Set(progress.processed_messages.map((entry) => JSON.stringify(entry)));
+  return messages.filter((message) => !processed.has(JSON.stringify(message.version))).length < minNewMessages;
+}
+
+function mergeProgress(previous, messages, { conversation, date, nowMs, addedIds, turnKey }) {
+  const priorVersions = Array.isArray(previous?.processed_messages) ? previous.processed_messages : [];
+  const versions = new Map(priorVersions.map((pair) => [JSON.stringify(pair), pair]));
+  for (const { version } of messages) versions.set(JSON.stringify(version), version);
+  const newest = messages.at(-1);
+  const previousAt = Number(previous?.lastAt) || 0;
+  const previousId = String(previous?.last_processed_msg_id ?? '');
+  const advance = newest && (!previousId || newest.at > previousAt || (newest.at === previousAt && newest.id > previousId));
+  return {
+    conversation,
+    date,
+    processedCount: Math.max(Number(previous?.processedCount) || 0, new Set([...versions.values()].map(([key]) => key)).size),
+    processed_messages: [...versions.values()],
+    ...(turnKey || previous?.applied_turn_keys ? {
+      applied_turn_keys: [...new Set([...(previous?.applied_turn_keys ?? []), ...(turnKey ? [turnKey] : [])])],
+    } : {}),
+    lastAt: advance ? newest.at : previousAt,
+    last_processed_msg_id: advance ? newest.id : previousId || null,
+    updatedAt: Math.max(Number(previous?.updatedAt) || 0, nowMs),
+    lastAddedIds: addedIds.length ? addedIds : (previous?.lastAddedIds ?? []),
+  };
+}
+
+function isCurrentTributary(row, conversation, nowMs) {
+  return row.conversation === conversation && row.flow_state === 'active' && !row.superseded_by && !isTributaryExpired(row, nowMs);
+}
+
+function countsTowardDailyQuota(row, conversation, date, prefix) {
+  if (row.conversation !== conversation) return false;
+  if (row.ingest_date) return row.ingest_date === date;
+  return String(row.id).startsWith(prefix) && (row.state_reason === 'daily_ingest' ||
+    (Array.isArray(row.state_history) && row.state_history.some((event) => event?.operator === 'river-ingest')));
+}
+
+const EXTRACT_SYSTEM_PROMPT = [
+  '你是「记忆长河」每日新支流提炼器。你的职责是从【当天完整对话】中，极其克制地挑选真正值得在未来几天甚至几个月被想起来的事件，凝练为 0 到 3 条新的「支流（tributary）」。',
+  '',
+  '【宁缺毋滥原则】',
+  '1. 普通寒暄、日常闲聊、纯技术排错/写代码过程、一时琐事，一律不要建支流！如果当天没有真正值得铭记的新事件、新约定、强烈情绪瞬间或关系进展，请直接返回 `{"tributaries": []}`。',
+  '2. 严禁重复已有支流：参考【已有支流清单】，如果某件事已经在已有支流里（哪怕今天又顺嘴提了一句），绝对不要新建重复支流。',
+  '3. 每天最多输出 3 条。',
+  '',
+  '【输出协议硬约束】',
+  '只允许输出一个严格合法的 JSON 对象，禁止输出任何 Markdown 代码块或解释：',
+  '{',
+  '  "tributaries": [',
+  '    {',
+  '      "slug": "简短英文短横线标识，例如 night-walk-promise",',
+  '      "tags": ["2到4个简短中文关键词标签"],',
+  '      "summary": "一句完整、客观、带日期或脉络的中文摘要（20~120字），写清楚发生了什么、谁说了什么、结果如何",',
+  '      "quote": "逐字摘自【当天完整对话】中某一条发言的连续原话片段（10~80字，一字不差，绝不改写拼接）",',
+  '      "emotion_peak": 0.78,',
+  '      "importance": 4',
+  '    }',
+  '  ]',
+  '}',
+  '',
+  '【字段标准】',
+  '- `emotion_peak`：0.45 ~ 1.0，衡量这一刻的情绪张力（0.5 温和触动，0.75 明显开心/委屈/认真，0.9+ 强烈心动/争执/深刻约定）。',
+  '- `importance`：3 ~ 5 的整数（3 值得留档的小约定/趣事，4 重要经历或态度表白，5 里程碑级关系节点）。低于 3 的不要输出。',
+  '- `quote` 必须一字不差摘自原文，用于事后本地核验；编造或改写会导致该条被直接丢弃。',
+].join('\n');
+
+function loadExtractModelConfig({ apiKey, baseUrl, model, env = process.env } = {}) {
+  const resolvedModel = String(model || env?.RIVER_LLM_MODEL || DEFAULT_LLM_MODEL).trim();
+  const resolvedKey = String(apiKey || env?.RIVER_LLM_API_KEY || env?.OPENAI_API_KEY || '').trim();
+  if (!resolvedKey) {
+    throw new Error('Missing RIVER_LLM_API_KEY (or OPENAI_API_KEY) for river-ingest');
+  }
+  const resolvedBaseUrl = String(baseUrl || env?.RIVER_LLM_BASE_URL || DEFAULT_LLM_BASE_URL).trim();
+  return { model: resolvedModel, key: resolvedKey, baseUrl: resolvedBaseUrl };
+}
+
+function parseJsonObjectFromText(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : text;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+export function createLlmRiverExtractor({
+  apiKey,
+  baseUrl,
+  model,
+  env = process.env,
+  timeoutMs = 25_000,
+} = {}) {
+  return async function extractTributaries({ date, transcript, existingBrief }) {
+    const cfg = loadExtractModelConfig({ apiKey, baseUrl, model, env });
+    const userPrompt = [
+      `日期：${date}`,
+      '',
+      '【已有支流清单（禁止重复提炼）】',
+      existingBrief || '（暂无）',
+      '',
+      '【当天完整对话】',
+      transcript,
+    ].join('\n');
+
+    const payload = {
+      model: cfg.model,
+      temperature: 0.2,
+      max_tokens: 1400,
+      messages: [
+        { role: 'system', content: EXTRACT_SYSTEM_PROMPT },
+        { role: 'user', content: userPrompt },
+      ],
+    };
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let content = '';
+    try {
+      const resp = await fetch(cfg.baseUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.key}` },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const json = await resp.json();
+      content = String(json?.choices?.[0]?.message?.content ?? '');
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const parsed = parseJsonObjectFromText(content);
+    return Array.isArray(parsed?.tributaries) ? parsed.tributaries : [];
+  };
+}
+
+function normalizeMessages(items) {
+  const assistantLabel = process.env.RIVER_ASSISTANT_NAME || 'Assistant';
+  const userLabel = process.env.RIVER_USER_NAME || 'User';
+  const byKey = new Map();
+  for (const item of Array.isArray(items) ? items : []) {
+    const row = item?.row ?? item;
+    const text = String(row?.text ?? '').trim();
+    if (!text) continue;
+    const at = Number.isFinite(Number(row?.at)) ? Number(row.at) : (Date.parse(row?.at || '') || 0);
+    const speaker = row?.self === true || row?.direction === 'out' || row?.role === 'assistant' ? assistantLabel : userLabel;
+    const stableAt = Number.isFinite(at) && at > 0 ? at : 0;
+    const id = String(row?.id ?? '').trim() || digest([stableAt, speaker, text]).slice(0, 24);
+    const key = JSON.stringify([speaker, id]);
+    byKey.set(key, { id, key, speaker, text, at: stableAt, version: [key, digest([stableAt, text])] });
+  }
+  return [...byKey.values()].sort((a, b) => a.at - b.at || (a.id > b.id) - (a.id < b.id));
+}
+
+/**
+ * 对单日对话执行一次幂等的新支流沉淀。
+ */
+export async function ingestRiverDay({
+  conversation,
+  date,
+  items,
+  root,
+  dataDir = DEFAULT_DATA_DIR,
+  extractor = null,
+  minMessages = 8,
+  minNewMessages = 12,
+  maxPerDay = 3,
+  refreshVectors = true,
+  nowMs = Date.now(),
+  force = false,
+  turnKey = '',
+} = {}) {
+  conversation = String(conversation ?? '').trim();
+  date = String(date ?? '').trim();
+  if (!conversation || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error('ingestRiverDay requires a conversation and YYYY-MM-DD date');
+  }
+  const dayLimit = Number(maxPerDay);
+  if (!Number.isSafeInteger(dayLimit) || dayLimit < 0) throw new RangeError('maxPerDay must be a non-negative integer');
+  const messages = normalizeMessages(items);
+  const receiptKey = String(turnKey ?? '').trim() || (force ? '' : digest(messages.map((message) => message.version)));
+  if (messages.length < minMessages) {
+    return { ok: true, skipped: 'too_few_messages', count: messages.length, added: 0, ids: [] };
+  }
+
+  const rRoot = resolve(resolveProductionRiverRoot({ root, dataDir }));
+  const ingestStatePath = join(rRoot, 'ingest-state.json');
+  const stateKey = `${conversation}::${date}`;
+  const readProgress = async () => (await readIngestState(ingestStatePath))[stateKey];
+  const upToDate = { ok: true, skipped: 'up_to_date', count: messages.length, added: 0, ids: [] };
+  if (isUpToDate(await readProgress(), messages, minNewMessages, force, receiptKey)) return upToDate;
+
+  const store = createRiverStore({ root: rRoot });
+  const existing = await store.listAllTributaries();
+
+  // Build bounded transcript (keep tail if exceptionally long)
+  const lines = messages.map((m) => `[${m.at ? formatLocalIso(m.at).slice(11, 16) : '--:--'}] ${m.speaker}：${m.text.replace(/\s+/g, ' ')}`);
+  let transcript = lines.join('\n');
+  if (transcript.length > MAX_TRANSCRIPT_CHARS) {
+    transcript = transcript.slice(-MAX_TRANSCRIPT_CHARS);
+  }
+
+  const existingBrief = existing
+    .filter((row) => isCurrentTributary(row, conversation, nowMs))
+    .slice(-40)
+    .map((t) => `- ${t.id} (${t.flow_state}) [${(t.tags || []).join('/')}] ${String(t.summary || '').slice(0, 90)}`)
+    .join('\n');
+
+  const runExtract = extractor || createLlmRiverExtractor();
+  const rawCandidates = await runExtract({ date, conversation, transcript, existingBrief });
+  const candidates = Array.isArray(rawCandidates) ? rawCandidates : [];
+
+  const slotLock = join(rRoot, 'ingest-commit', encodeURIComponent(stateKey));
+  const commit = await enqueueWrite(slotLock, async () => {
+    if (isUpToDate(await readProgress(), messages, minNewMessages, force, receiptKey)) return null;
+    const prefix = 'trib-' + date.replaceAll('-', '') + '-';
+    const { rows, result: rejected } = await store.writeTributaries((latest) => {
+      const current = latest.filter((row) => isCurrentTributary(row, conversation, nowMs));
+      const existingIds = new Set(latest.map((row) => row.id));
+      if (receiptKey && latest.some((row) => row.conversation === conversation && row.ingest_date === date &&
+        row.ingest_turn_key === receiptKey)) return { result: [] };
+      const count = latest.filter((row) => countsTowardDailyQuota(row, conversation, date, prefix)).length;
+      const remaining = Math.max(0, dayLimit - count);
+      const entries = [];
+      const rejected = [];
+
+      for (const cand of candidates) {
+        if (entries.length >= remaining) break;
+        const summary = String(cand?.summary ?? '').trim().slice(0, 260);
+        const quote = String(cand?.quote ?? '').trim().slice(0, 180);
+        const tags = (Array.isArray(cand?.tags) ? cand.tags : [])
+          .map((t) => String(t ?? '').trim())
+          .filter(Boolean)
+          .slice(0, 6);
+        const importance = Math.round(Number(cand?.importance));
+        const emotionPeak = Number(cand?.emotion_peak);
+
+        if (summary.length < 10) { rejected.push({ reason: 'short_summary', summary }); continue; }
+        if (!tags.length) { rejected.push({ reason: 'missing_tags', summary }); continue; }
+        if (!Number.isFinite(importance) || importance < 3 || importance > 5) { rejected.push({ reason: 'low_importance', summary }); continue; }
+        if (!Number.isFinite(emotionPeak) || emotionPeak < 0.45 || emotionPeak > 1) { rejected.push({ reason: 'low_emotion', summary }); continue; }
+
+        // Verbatim quote verification against the day's real messages
+        const normQuote = normalizeForQuoteMatch(quote);
+        if (normQuote.length < 4) { rejected.push({ reason: 'short_quote', summary }); continue; }
+        const matchedMsg = messages.find((m) => normalizeForQuoteMatch(m.text).includes(normQuote));
+        if (!matchedMsg) { rejected.push({ reason: 'quote_not_found', summary, quote }); continue; }
+
+        const duplicate = current.some((row) =>
+          (row.source_message_key === matchedMsg.key && normalizeForQuoteMatch(row.quote) === normQuote) ||
+          jaccardBigrams(row.summary, summary) >= 0.55);
+        if (duplicate) { rejected.push({ reason: 'duplicate_summary', summary }); continue; }
+
+        const fingerprint = digest([conversation, date, matchedMsg.key, summary, normQuote]);
+        const id = prefix + fingerprint.slice(0, 24);
+        if (existingIds.has(id)) { rejected.push({ reason: 'duplicate_id', id }); continue; }
+
+        const occurredAt = matchedMsg.at || nowMs;
+        const entry = {
+          id,
+          conversation,
+          tags,
+          summary,
+          quote,
+          occurred_at: occurredAt,
+          occurred_date: formatLocalIso(occurredAt),
+          emotion_peak: Number(emotionPeak.toFixed(2)),
+          importance,
+          flow_state: 'active',
+          state_reason: 'daily_ingest',
+          // 2026-11-23：以前这里没有 decay_policy。召回侧读的是
+          // `tributary?.decay_policy ?? 'standard'`，所以不崩，但衰减治理和
+          // immune 配额统计都按「字段缺失」看着这 26 条支流 —— 它们既进不了
+          // slow/immune 的治理面，也不在 river-policy 的管辖里，等于半个孤儿。
+          // 显式写 standard，跟运行时兜底值一致，只是把隐式变成显式。
+          decay_policy: 'standard',
+          ingest_date: date,
+          ...(receiptKey ? { ingest_turn_key: receiptKey } : {}),
+          source_message_id: matchedMsg.id,
+          source_message_key: matchedMsg.key,
+          fact_fingerprint: fingerprint,
+          state_history: [{
+            from: 'ingest',
+            to: 'active',
+            reason: `每日沉淀自 ${date} 对话`,
+            operator: 'river-ingest',
+            at: nowMs,
+          }],
+          updated_at: nowMs,
+          last_recalled_at: null,
+          recall_count: 0,
+        };
+
+        existingIds.add(id);
+        current.push(entry);
+        entries.push(entry);
+      }
+
+      return { entries, result: rejected };
+    }, { nowMs });
+    const addedIds = rows.map((row) => row.id);
+
+    // 按根合并各会话/日期进度。热账先提交，失败重跑仍按已写入的支流复核配额。
+    await enqueueWrite(ingestStatePath, async () => {
+      const state = await readIngestState(ingestStatePath);
+      state[stateKey] = mergeProgress(state[stateKey], messages, { conversation, date, nowMs, addedIds, turnKey: receiptKey });
+      await writeAtomicText(ingestStatePath, JSON.stringify(state, null, 2) + '\n');
+    });
+    return { addedIds, rejected };
+  });
+  if (!commit) return upToDate;
+  const { addedIds, rejected } = commit;
+
+  let vectorRefresh = null;
+  if (addedIds.length > 0 && refreshVectors) {
+    try {
+      vectorRefresh = await refreshRiverVectorCache({ root: rRoot });
+    } catch (error) {
+      vectorRefresh = { ok: false, error: String(error?.message ?? error) };
+    }
+  }
+
+  return {
+    ok: true,
+    date,
+    conversation,
+    count: messages.length,
+    added: addedIds.length,
+    ids: addedIds,
+    rejected,
+    vectorRefresh,
+  };
+}

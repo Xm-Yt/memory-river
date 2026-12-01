@@ -1,0 +1,17 @@
+{
+  "mode": "active",
+  "semantic": "off",
+  "semanticTCos": 0.61,
+  "semanticTCosMid": 0.55,
+  "semanticMarginMin": 0.035,
+  "rerank": "off",
+  "rerankThreshold": 0.18,
+  "rerankTimeoutMs": 600,
+  "rerankPreCos": 0.5,
+  "rerankTopK": 5,
+  "coldArchive": "off",
+  "coldPreCos": 0.58,
+  "coldTopK": 8,
+  "coldRerankThreshold": 0.35,
+  "coldMaxItems": 2
+}

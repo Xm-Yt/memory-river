@@ -1,0 +1,42 @@
+{
+  "name": "memory-river",
+  "version": "0.2.1",
+  "description": "Memory River (记忆长河) — A lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI.",
+  "type": "module",
+  "main": "./src/river-bridge.mjs",
+  "exports": {
+    ".": "./src/river-bridge.mjs",
+    "./store": "./src/river-store.mjs",
+    "./recall": "./src/river-recall.mjs",
+    "./judge": "./src/river-judge.mjs",
+    "./judge-llm": "./src/river-judge-llm.mjs",
+    "./ingest": "./src/river-ingest.mjs",
+    "./semantic": "./src/river-semantic.mjs",
+    "./rerank": "./src/river-rerank.mjs",
+    "./policy": "./src/river-policy.mjs"
+  },
+  "scripts": {
+    "quickstart": "node examples/quickstart.mjs"
+  },
+  "keywords": [
+    "ai",
+    "memory",
+    "episodic-memory",
+    "llm",
+    "rag",
+    "context-engineering"
+  ],
+  "license": "MIT",
+  "author": "xingmengyingtong7",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xingmengyingtong7/memory-river.git"
+  },
+  "homepage": "https://github.com/xingmengyingtong7/memory-river#readme",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "optionalDependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  }
+}

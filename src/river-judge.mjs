@@ -178,7 +178,7 @@ export function parseJudgeOutput(raw) {
         recalled.push({
           id,
           assistant_quote: String(r.assistant_quote ?? '').trim(),
-          confidence: r.confidence !== undefined ? Number(r.confidence) : 0.85,
+          confidence: r.confidence === undefined ? 0.85 : r.confidence,
           isLegacyString: false,
         });
       }
@@ -192,8 +192,8 @@ export function parseJudgeOutput(raw) {
       reason: String(d.reason ?? '对话达成翻篇/截流共识').trim(),
       user_quote: String(d.user_quote ?? '').trim(),
       assistant_quote: String(d.assistant_quote ?? '').trim(),
-      bilateral_consensus: Boolean(d.bilateral_consensus),
-      confidence: d.confidence !== undefined ? Number(d.confidence) : 0,
+      bilateral_consensus: d.bilateral_consensus === true,
+      confidence: d.confidence,
     }));
 
   const notes = obj.notes !== undefined ? String(obj.notes ?? '') : '';
@@ -313,6 +313,7 @@ export function verifyDecisionsLocally(decision, {
   assistantText = '',
   eligibleIds = new Set(),
   eligibleItems,
+  includeDampSuggestions = true,
 } = {}) {
   const uText = String(userText ?? '');
   const aText = String(assistantText ?? '');
@@ -348,6 +349,10 @@ export function verifyDecisionsLocally(decision, {
     }
     if (UNFINISHED_CUE.test(d.user_quote) || UNFINISHED_CUE.test(d.assistant_quote)) {
       rejected.push({ action: 'damp', id: d.id, reason: 'quote_contains_unfinished_signal', raw: d });
+      continue;
+    }
+    if (!includeDampSuggestions) {
+      rejected.push({ action: 'damp', id: d.id, reason: 'auto_damp_disabled', raw: d });
       continue;
     }
     if (!verifiedDampedIds.has(d.id)) {
@@ -423,6 +428,7 @@ export async function judgeRiverTurn({
   root,
   llmJudge = defaultFallbackJudge,
   dryRun = false,
+  allowAutoDamp = false,
   turnKey = '',
 } = {}) {
   const eligibleItems = (Array.isArray(recalledItems) ? recalledItems : []).filter(
@@ -486,6 +492,7 @@ export async function judgeRiverTurn({
     assistantText,
     eligibleIds,
     eligibleItems,
+    includeDampSuggestions: Boolean(dryRun) || allowAutoDamp === true,
   });
 
   // 只读审计模式（dryRun: true）：不写磁盘，仅模拟计算 wouldDamp / wouldRecall / promoteCandidates

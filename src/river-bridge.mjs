@@ -509,8 +509,10 @@ function makeRecallSection(name, heading, rows) {
   return { name, heading, rows, body: [heading, ...rows.map((row) => row.line)].join('\n'), trimable: true };
 }
 
+/** Pass isOwner: true only after the caller has authorized the conversation. */
 export async function composeRiver({
   conversation = 'desktop:main',
+  isOwner: ownerAuthorized = false,
   text = '',
   sceneText = text,
   blind = false,
@@ -544,7 +546,7 @@ export async function composeRiver({
   const mRoot = memoryRoot || join(dataDir, 'memory');
   const rRoot = resolveProductionRiverRoot({ root: riverRoot, dataDir });
   const turnModeConfig = modeConfig !== undefined ? modeConfig : readRiverModeConfig({ dataDir, modeFile });
-  const isOwner = /^(?:desktop:|private:)/.test(String(conversation ?? ''));
+  const isOwner = ownerAuthorized === true;
   const isDesktop = /^desktop:/.test(String(conversation ?? ''));
   const slug = String(conversation ?? '').replace(':', '-');
 
@@ -1309,6 +1311,7 @@ async function appendJsonlLine(filePath, record) {
 /**
  * 4. 回复生成并落盘后的非阻塞后置钩子 runRiverPostTurn()：
  *    全程 try/catch 兜底，绝不向外抛错影响主对话。
+ *    仅 allowAutoDamp 为布尔 true 时，active 模式才会自动截流。
  */
 export async function runRiverPostTurn({
   source = 'say',
@@ -1323,6 +1326,7 @@ export async function runRiverPostTurn({
   riverRoot,
   modeFile,
   llmJudge,
+  allowAutoDamp = false,
 } = {}) {
   try {
     const mode = getRiverMode({ dataDir, modeFile });
@@ -1429,6 +1433,7 @@ export async function runRiverPostTurn({
         root: rRoot,
         llmJudge: judgeFn,
         dryRun: false,
+        allowAutoDamp,
         turnKey,
       });
 

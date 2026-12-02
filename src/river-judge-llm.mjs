@@ -14,26 +14,26 @@
 export const DEFAULT_LLM_BASE_URL = 'https://api.deepseek.com/chat/completions';
 export const DEFAULT_LLM_MODEL = 'deepseek-chat';
 
-function loadReadonlyJudgeModelConfig({
-  apiKey,
-  baseUrl,
-  model,
-  env = process.env,
-} = {}) {
-  const resolvedModel = String(
-    model || env?.RIVER_LLM_MODEL || DEFAULT_LLM_MODEL,
-  ).trim();
-  const resolvedKey = String(
-    apiKey || env?.RIVER_LLM_API_KEY || env?.OPENAI_API_KEY || '',
-  ).trim();
-  if (!resolvedKey) {
-    throw new Error('Missing RIVER_LLM_API_KEY (or OPENAI_API_KEY) for river-judge-llm');
-  }
-  const resolvedBaseUrl = String(
-    baseUrl || env?.RIVER_LLM_BASE_URL || DEFAULT_LLM_BASE_URL,
-  ).trim();
+const OPENAI_BASE_URL = 'https://api.openai.com/v1/chat/completions';
+const OPENAI_MODEL = 'gpt-4o-mini';
 
-  return { model: resolvedModel, key: resolvedKey, baseUrl: resolvedBaseUrl };
+export function resolveRiverLlmConfig({ apiKey, baseUrl, model, env = process.env } = {}) {
+  const explicitUrl = String(baseUrl ?? '').trim() || String(env?.RIVER_LLM_BASE_URL ?? '').trim();
+  const explicitKey = String(apiKey ?? '').trim() || String(env?.RIVER_LLM_API_KEY ?? '').trim();
+  const deepseekKey = String(env?.DEEPSEEK_API_KEY ?? '').trim();
+  const openaiKey = String(env?.OPENAI_API_KEY ?? '').trim();
+  const resolvedBaseUrl = explicitUrl || (explicitKey || deepseekKey ? DEFAULT_LLM_BASE_URL : OPENAI_BASE_URL);
+  const origin = new URL(resolvedBaseUrl).origin;
+  const isOpenai = origin === 'https://api.openai.com';
+  const providerKey = isOpenai ? openaiKey : origin === 'https://api.deepseek.com' ? deepseekKey : '';
+  const key = explicitKey || providerKey;
+  if (!key) {
+    throw new Error('Missing River LLM API key for the configured endpoint');
+  }
+
+  const defaultModel = isOpenai ? OPENAI_MODEL : DEFAULT_LLM_MODEL;
+  const resolvedModel = String(model ?? '').trim() || String(env?.RIVER_LLM_MODEL ?? '').trim() || defaultModel;
+  return { model: resolvedModel, key, baseUrl: resolvedBaseUrl };
 }
 
 const JUDGE_SYSTEM_PROMPT = [
@@ -120,7 +120,7 @@ export function createLlmRiverJudge({
   fetchImpl = globalThis.fetch,
   onCallMeta = null,
 } = {}) {
-  const getConfig = () => loadReadonlyJudgeModelConfig({ apiKey, baseUrl, model, env });
+  const getConfig = () => resolveRiverLlmConfig({ apiKey, baseUrl, model, env });
 
   return async function llmRiverJudge({
     userText = '',
@@ -169,6 +169,7 @@ export function createLlmRiverJudge({
       try {
         const res = await fetchImpl(url, {
           method: 'POST',
+          redirect: 'error',
           headers: {
             'content-type': 'application/json',
             authorization: `Bearer ${cfg.key}`,

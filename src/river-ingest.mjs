@@ -19,10 +19,9 @@ import { createRiverStore, enqueueWrite } from './river-store.mjs';
 import { isTributaryExpired } from './river-recall.mjs';
 import { resolveProductionRiverRoot } from './river-bridge.mjs';
 import { refreshRiverVectorCache } from './river-semantic.mjs';
+import { resolveRiverLlmConfig } from './river-judge-llm.mjs';
 
 const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
-const DEFAULT_LLM_BASE_URL = 'https://api.deepseek.com/chat/completions';
-const DEFAULT_LLM_MODEL = 'deepseek-chat';
 const MAX_TRANSCRIPT_CHARS = 16000;
 
 function formatLocalIso(ms) {
@@ -37,6 +36,21 @@ function normalizeForQuoteMatch(text) {
     .replace(/[\s\u3000]+/g, '')
     .replace(/[“”"'‘’`]/g, '')
     .trim();
+}
+
+function quotesOverlapInMessage(message, storedQuote, candidateQuote) {
+  if (!storedQuote) return false;
+  if (storedQuote.includes(candidateQuote) || candidateQuote.includes(storedQuote)) return true;
+
+  // Compare source spans, including repeated occurrences of either quote.
+  let start = message.indexOf(storedQuote);
+  while (start !== -1) {
+    const earliestOverlap = Math.max(0, start - candidateQuote.length + 1);
+    const candidateStart = message.indexOf(candidateQuote, earliestOverlap);
+    if (candidateStart !== -1 && candidateStart < start + storedQuote.length) return true;
+    start = message.indexOf(storedQuote, start + 1);
+  }
+  return false;
 }
 
 function digest(parts) {
@@ -129,7 +143,6 @@ const EXTRACT_SYSTEM_PROMPT = [
   '{',
   '  "tributaries": [',
   '    {',
-  '      "slug": "简短英文短横线标识，例如 night-walk-promise",',
   '      "tags": ["2到4个简短中文关键词标签"],',
   '      "summary": "一句完整、客观、带日期或脉络的中文摘要（20~120字），写清楚发生了什么、谁说了什么、结果如何",',
   '      "quote": "逐字摘自【当天完整对话】中某一条发言的连续原话片段（10~80字，一字不差，绝不改写拼接）",',
@@ -145,29 +158,19 @@ const EXTRACT_SYSTEM_PROMPT = [
   '- `quote` 必须一字不差摘自原文，用于事后本地核验；编造或改写会导致该条被直接丢弃。',
 ].join('\n');
 
-function loadExtractModelConfig({ apiKey, baseUrl, model, env = process.env } = {}) {
-  const resolvedModel = String(model || env?.RIVER_LLM_MODEL || DEFAULT_LLM_MODEL).trim();
-  const resolvedKey = String(apiKey || env?.RIVER_LLM_API_KEY || env?.OPENAI_API_KEY || '').trim();
-  if (!resolvedKey) {
-    throw new Error('Missing RIVER_LLM_API_KEY (or OPENAI_API_KEY) for river-ingest');
+function validateTributaries(candidates) {
+  if (!Array.isArray(candidates)) {
+    throw new Error('Invalid River extraction schema: expected a tributaries array');
   }
-  const resolvedBaseUrl = String(baseUrl || env?.RIVER_LLM_BASE_URL || DEFAULT_LLM_BASE_URL).trim();
-  return { model: resolvedModel, key: resolvedKey, baseUrl: resolvedBaseUrl };
-}
-
-function parseJsonObjectFromText(raw) {
-  const text = String(raw ?? '').trim();
-  if (!text) return null;
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenced ? fenced[1].trim() : text;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(candidate.slice(start, end + 1));
-  } catch {
-    return null;
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
+        || typeof candidate.summary !== 'string' || typeof candidate.quote !== 'string'
+        || !Array.isArray(candidate.tags) || !candidate.tags.every((tag) => typeof tag === 'string')
+        || !Number.isInteger(candidate.importance) || !Number.isFinite(candidate.emotion_peak)) {
+      throw new Error('Invalid River extraction schema: malformed tributary');
+    }
   }
+  return candidates;
 }
 
 export function createLlmRiverExtractor({
@@ -176,9 +179,10 @@ export function createLlmRiverExtractor({
   model,
   env = process.env,
   timeoutMs = 25_000,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   return async function extractTributaries({ date, transcript, existingBrief }) {
-    const cfg = loadExtractModelConfig({ apiKey, baseUrl, model, env });
+    const cfg = resolveRiverLlmConfig({ apiKey, baseUrl, model, env });
     const userPrompt = [
       `日期：${date}`,
       '',
@@ -201,23 +205,30 @@ export function createLlmRiverExtractor({
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    let content = '';
     try {
-      const resp = await fetch(cfg.baseUrl, {
+      const resp = await fetchImpl(cfg.baseUrl, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.key}` },
         body: JSON.stringify(payload),
         signal: ctrl.signal,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const json = await resp.json();
-      content = String(json?.choices?.[0]?.message?.content ?? '');
+      const choice = Array.isArray(json?.choices) ? json.choices[0] : null;
+      if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') {
+        throw new Error('Incomplete River extraction response: expected finish_reason "stop" and text content');
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(choice.message.content);
+      } catch {
+        throw new Error('Invalid JSON in River extraction response');
+      }
+      return validateTributaries(parsed?.tributaries);
     } finally {
       clearTimeout(timer);
     }
-
-    const parsed = parseJsonObjectFromText(content);
-    return Array.isArray(parsed?.tributaries) ? parsed.tributaries : [];
   };
 }
 
@@ -294,15 +305,19 @@ export async function ingestRiverDay({
     .join('\n');
 
   const runExtract = extractor || createLlmRiverExtractor();
-  const rawCandidates = await runExtract({ date, conversation, transcript, existingBrief });
-  const candidates = Array.isArray(rawCandidates) ? rawCandidates : [];
+  const extracted = await runExtract({ date, conversation, transcript, existingBrief });
+  const candidates = extractor ? validateTributaries(extracted) : extracted;
+  const normalizedMessages = messages.map((message) => ({
+    ...message,
+    normalizedText: normalizeForQuoteMatch(message.text),
+  }));
 
   const slotLock = join(rRoot, 'ingest-commit', encodeURIComponent(stateKey));
   const commit = await enqueueWrite(slotLock, async () => {
     if (isUpToDate(await readProgress(), messages, minNewMessages, force, receiptKey)) return null;
     const prefix = 'trib-' + date.replaceAll('-', '') + '-';
     const { rows, result: rejected } = await store.writeTributaries((latest) => {
-      const current = latest.filter((row) => isCurrentTributary(row, conversation, nowMs));
+      const conversationRows = latest.filter((row) => row.conversation === conversation);
       const existingIds = new Set(latest.map((row) => row.id));
       if (receiptKey && latest.some((row) => row.conversation === conversation && row.ingest_date === date &&
         row.ingest_turn_key === receiptKey)) return { result: [] };
@@ -313,30 +328,32 @@ export async function ingestRiverDay({
 
       for (const cand of candidates) {
         if (entries.length >= remaining) break;
-        const summary = String(cand?.summary ?? '').trim().slice(0, 260);
-        const quote = String(cand?.quote ?? '').trim().slice(0, 180);
-        const tags = (Array.isArray(cand?.tags) ? cand.tags : [])
-          .map((t) => String(t ?? '').trim())
-          .filter(Boolean)
-          .slice(0, 6);
-        const importance = Math.round(Number(cand?.importance));
-        const emotionPeak = Number(cand?.emotion_peak);
+        const summary = cand.summary.trim().slice(0, 260);
+        const quote = cand.quote.trim().slice(0, 180);
+        const tags = cand.tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 6);
+        const { importance, emotion_peak: emotionPeak } = cand;
 
         if (summary.length < 10) { rejected.push({ reason: 'short_summary', summary }); continue; }
         if (!tags.length) { rejected.push({ reason: 'missing_tags', summary }); continue; }
-        if (!Number.isFinite(importance) || importance < 3 || importance > 5) { rejected.push({ reason: 'low_importance', summary }); continue; }
-        if (!Number.isFinite(emotionPeak) || emotionPeak < 0.45 || emotionPeak > 1) { rejected.push({ reason: 'low_emotion', summary }); continue; }
+        if (importance < 3 || importance > 5) { rejected.push({ reason: 'low_importance', summary }); continue; }
+        if (emotionPeak < 0.45 || emotionPeak > 1) { rejected.push({ reason: 'low_emotion', summary }); continue; }
 
         // Verbatim quote verification against the day's real messages
         const normQuote = normalizeForQuoteMatch(quote);
         if (normQuote.length < 4) { rejected.push({ reason: 'short_quote', summary }); continue; }
-        const matchedMsg = messages.find((m) => normalizeForQuoteMatch(m.text).includes(normQuote));
+        const matchingMessages = normalizedMessages.filter((message) => message.normalizedText.includes(normQuote));
+        const matchedMsg = matchingMessages[0];
         if (!matchedMsg) { rejected.push({ reason: 'quote_not_found', summary, quote }); continue; }
 
-        const duplicate = current.some((row) =>
-          (row.source_message_key === matchedMsg.key && normalizeForQuoteMatch(row.quote) === normQuote) ||
-          jaccardBigrams(row.summary, summary) >= 0.55);
-        if (duplicate) { rejected.push({ reason: 'duplicate_summary', summary }); continue; }
+        const duplicateSource = conversationRows.some((row) => matchingMessages.some((message) => {
+          const sameSource = row.source_message_key
+            ? row.source_message_key === message.key
+            : row.source_message_id === message.id;
+          return sameSource && quotesOverlapInMessage(message.normalizedText, normalizeForQuoteMatch(row.quote), normQuote);
+        }));
+        if (duplicateSource) { rejected.push({ reason: 'duplicate_source_quote', summary }); continue; }
+        const duplicateSummary = conversationRows.some((row) => jaccardBigrams(row.summary, summary) >= 0.55);
+        if (duplicateSummary) { rejected.push({ reason: 'duplicate_summary', summary }); continue; }
 
         const fingerprint = digest([conversation, date, matchedMsg.key, summary, normQuote]);
         const id = prefix + fingerprint.slice(0, 24);
@@ -379,7 +396,7 @@ export async function ingestRiverDay({
         };
 
         existingIds.add(id);
-        current.push(entry);
+        conversationRows.push(entry);
         entries.push(entry);
       }
 

@@ -16,7 +16,8 @@
     "./policy": "./src/river-policy.mjs"
   },
   "scripts": {
-    "quickstart": "node examples/quickstart.mjs"
+    "quickstart": "node examples/quickstart.mjs",
+    "test": "node --test tests/*.test.mjs"
   },
   "keywords": [
     "ai",

@@ -2,8 +2,8 @@
  * 记忆长河 V0.3 · 热河道轻量 Rerank 精排模块 (river-rerank.mjs)
  *
  * 对接硅基流动 BAAI/bge-reranker-v2-m3（或其他兼容 /v1/rerank 接口）：
- *   1. API Key 严格从环境变量读取（优先 RERANK_API_KEY，其次 SILICONFLOW_API_KEY），严禁硬编码；
- *   2. Base URL / Model 支持 RERANK_BASE_URL / RERANK_MODEL 覆盖；
+ *   1. 配置优先读取 RIVER_RERANK_*，兼容旧的 RERANK_*；
+ *   2. 精排 Key 还可回退到 SILICONFLOW_API_KEY；
  *   3. 文档文本拼接与 sidecar 向量缓存保持一致（buildTributaryEmbeddingText: JSON.stringify([summary, tags])）；
  *   4. AbortController 600ms 硬超时（可配置）+ 全路径捕获异常，返回 { degraded: true, reason, elapsedMs }，
  *      绝不抛错中断主对话。
@@ -19,15 +19,21 @@ export const DEFAULT_RERANK_TOP_K = 5;
 export const DEFAULT_RERANK_THRESHOLD = 0.50;
 
 export function resolveRerankApiKey(env = process.env) {
-  return String(env?.RERANK_API_KEY || env?.SILICONFLOW_API_KEY || '').trim();
+  return String(env?.RIVER_RERANK_API_KEY ?? '').trim()
+    || String(env?.RERANK_API_KEY ?? '').trim()
+    || String(env?.SILICONFLOW_API_KEY ?? '').trim();
 }
 
 export function resolveRerankBaseUrl(env = process.env) {
-  return String(env?.RERANK_BASE_URL || DEFAULT_RERANK_BASE_URL).trim();
+  return String(env?.RIVER_RERANK_BASE_URL ?? '').trim()
+    || String(env?.RERANK_BASE_URL ?? '').trim()
+    || DEFAULT_RERANK_BASE_URL;
 }
 
 export function resolveRerankModel(env = process.env) {
-  return String(env?.RERANK_MODEL || DEFAULT_RERANK_MODEL).trim();
+  return String(env?.RIVER_RERANK_MODEL ?? '').trim()
+    || String(env?.RERANK_MODEL ?? '').trim()
+    || DEFAULT_RERANK_MODEL;
 }
 
 /**

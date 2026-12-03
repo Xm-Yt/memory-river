@@ -162,7 +162,13 @@ export async function recordRecalls({
       });
     }
 
-    if (updated.length) await writeAtomicText(filePath, JSON.stringify(stats, null, 2) + '\n');
+    if (updated.length) {
+      await writeAtomicText(filePath, JSON.stringify(stats, null, 2) + '\n', { createParent: false });
+    }
     return { ok: true, filePath, updated };
+  }, { createParent: false }).catch((error) => {
+    // A queued stats write may outlive its River directory.
+    if (error.code === 'ENOENT') return { ok: true, filePath, updated: [], skipped: 'missing_directory' };
+    throw error;
   });
 }

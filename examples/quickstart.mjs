@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 
 import { composeRiver } from '../src/river-bridge.mjs';
 import { recallTributaries } from '../src/river-recall.mjs';
+import { resolveRecallStatsPath } from '../src/river-recall-stats.mjs';
+import { waitForPendingWrite } from '../src/river-store.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -70,7 +72,8 @@ async function main() {
     console.log('\n--- Assembled System Prompt Preview ---');
     console.log(composed.systemPrompt || composed.prompt || '(empty)');
   } finally {
-    await rm(sandboxRoot, { recursive: true, force: true });
+    await waitForPendingWrite(resolveRecallStatsPath({ root: sandboxRoot }));
+    await rm(sandboxRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
 

@@ -190,11 +190,12 @@ export async function withCrossProcessFileLock(
     timeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
     retryMinMs = 12,
     retryMaxMs = 50,
+    createParent = true,
   } = {},
 ) {
   const lockPath = `${resolve(String(filePath))}.lock`;
   const token = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
-  await mkdir(dirname(lockPath), { recursive: true });
+  if (createParent) await mkdir(dirname(lockPath), { recursive: true });
 
   const deadline = Date.now() + Math.max(100, Number(timeoutMs) || DEFAULT_LOCK_TIMEOUT_MS);
   const effectiveStaleMs = Math.max(100, Number(staleMs) || DEFAULT_LOCK_STALE_MS);
@@ -266,10 +267,10 @@ export async function withCrossProcessFileLock(
   }
 }
 
-export function enqueueWrite(filePath, task) {
+export function enqueueWrite(filePath, task, lockOptions) {
   const key = writeQueueKey(filePath);
   const prev = writeQueues.get(key) ?? Promise.resolve();
-  const next = prev.then(() => withCrossProcessFileLock(filePath, task));
+  const next = prev.then(() => withCrossProcessFileLock(filePath, task, lockOptions));
   const tail = next.catch(() => {}).finally(() => {
     if (writeQueues.get(key) === tail) {
       writeQueues.delete(key);

@@ -8,8 +8,8 @@ const retryCodes = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const maxAttempts = 30;
 
 /** Replace a text file without truncating its previous version on failure. */
-export async function writeAtomicText(file, text, { fileOps = fs, wait = delay } = {}) {
-  await fileOps.mkdir(dirname(file), { recursive: true });
+export async function writeAtomicText(file, text, { fileOps = fs, wait = delay, createParent = true } = {}) {
+  if (createParent) await fileOps.mkdir(dirname(file), { recursive: true });
   const temp = file + '.' + process.pid + '.' + randomUUID() + '.tmp';
   let cleanTemp = true;
   try {

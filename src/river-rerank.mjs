@@ -18,22 +18,32 @@ export const DEFAULT_RERANK_MIN_CANDIDATE_COS = 0.48;
 export const DEFAULT_RERANK_TOP_K = 5;
 export const DEFAULT_RERANK_THRESHOLD = 0.50;
 
+function resolveRerankConfig(env = process.env) {
+  for (const prefix of ['RIVER_RERANK', 'RERANK']) {
+    const baseUrl = String(env?.[prefix + '_BASE_URL'] ?? '').trim();
+    const apiKey = String(env?.[prefix + '_API_KEY'] ?? '').trim();
+    if (baseUrl && apiKey) {
+      const model = String(env?.[prefix + '_MODEL'] ?? '').trim() || DEFAULT_RERANK_MODEL;
+      return { baseUrl, apiKey, model };
+    }
+  }
+  return {
+    baseUrl: DEFAULT_RERANK_BASE_URL,
+    apiKey: String(env?.SILICONFLOW_API_KEY ?? '').trim(),
+    model: DEFAULT_RERANK_MODEL,
+  };
+}
+
 export function resolveRerankApiKey(env = process.env) {
-  return String(env?.RIVER_RERANK_API_KEY ?? '').trim()
-    || String(env?.RERANK_API_KEY ?? '').trim()
-    || String(env?.SILICONFLOW_API_KEY ?? '').trim();
+  return resolveRerankConfig(env).apiKey;
 }
 
 export function resolveRerankBaseUrl(env = process.env) {
-  return String(env?.RIVER_RERANK_BASE_URL ?? '').trim()
-    || String(env?.RERANK_BASE_URL ?? '').trim()
-    || DEFAULT_RERANK_BASE_URL;
+  return resolveRerankConfig(env).baseUrl;
 }
 
 export function resolveRerankModel(env = process.env) {
-  return String(env?.RIVER_RERANK_MODEL ?? '').trim()
-    || String(env?.RERANK_MODEL ?? '').trim()
-    || DEFAULT_RERANK_MODEL;
+  return resolveRerankConfig(env).model;
 }
 
 /**
@@ -52,8 +62,11 @@ export async function rerankTributaries({
 } = {}) {
   const t0 = Date.now();
   const list = Array.isArray(candidates) ? candidates.filter((c) => c?.trib?.id) : [];
-  const resolvedModel = String(model || resolveRerankModel(env)).trim() || DEFAULT_RERANK_MODEL;
-  const resolvedUrl = String(baseUrl || resolveRerankBaseUrl(env)).trim() || DEFAULT_RERANK_BASE_URL;
+  const config = resolveRerankConfig(env);
+  const explicitUrl = String(baseUrl ?? '').trim();
+  const resolvedUrl = explicitUrl || config.baseUrl;
+  const resolvedModel = String(model ?? '').trim() || (explicitUrl && explicitUrl !== config.baseUrl
+    ? DEFAULT_RERANK_MODEL : config.model);
 
   if (list.length === 0) {
     return {
@@ -69,7 +82,9 @@ export async function rerankTributaries({
     };
   }
 
-  const key = apiKey !== undefined ? String(apiKey ?? '').trim() : resolveRerankApiKey(env);
+  const key = apiKey !== undefined
+    ? String(apiKey ?? '').trim()
+    : (resolvedUrl === config.baseUrl ? config.apiKey : '');
   if (!key) {
     return {
       ok: false,
@@ -118,6 +133,7 @@ export async function rerankTributaries({
     const requestPromise = (async () => {
       const res = await fetchFn(resolvedUrl, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${key}`,

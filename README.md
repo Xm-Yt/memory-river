@@ -15,8 +15,6 @@
 ![License](https://img.shields.io/badge/License-MIT-fb7185?style=flat-square)
 ![Zero-Dep Core](https://img.shields.io/badge/Core-Zero--Dependency-f472b6?style=flat-square)
 
-**Everything Flows, Nothing Hallucinates · 让长期记忆像樱花河一样温柔流动与沉淀**
-
 *一个轻量、带生命周期管理的经历记忆与上下文拼装引擎*
 
 [![Run Demo](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C_Quickstart-ff7aa8?style=for-the-badge)](#quickstart)
@@ -31,9 +29,9 @@
 
 <img src="assets/sec-intro.svg" alt="INTRO | 简介" width="100%" />
 
-**Memory River（记忆长河）** 是一个面向对话式 AI 的轻量级、带生命周期管理的经历记忆与上下文拼装引擎。基于纯 Node.js ESM 与只追加（append-only）JSONL 账本构建，无需外部向量数据库即可运行。
+**Memory River（记忆长河）** 是一个面向对话式 AI 的轻量级、带生命周期管理的经历记忆与上下文拼装引擎。使用 Node.js ESM 与本地 JSONL 状态文件，无需外部向量数据库即可运行。
 
-它将核心人设视作奔流不息的**主河道（Main River）**，将一次次具体的对话经历、约定与偏好抽象为汇入其中的**支流（Tributaries）**——每条支流都有自己的情绪峰值、重要度、时间衰减半衰期与生命周期状态，让 AI 既“记得住重点”，也懂得在双方翻篇后“体面地放手”。
+它将核心人设视作奔流不息的**主河道（Main River）**，将一次次具体的对话经历、约定与偏好抽象为汇入其中的**支流（Tributaries）**。每条支流包含情绪峰值、重要度和生命周期状态，可随时间衰减，也可手动截流。
 
 <br/>
 
@@ -41,12 +39,12 @@
 
 | 能力模块 | 核心机制与设计亮点 |
 |---|---|
-| **生命周期状态机** | 支流支持 `active` / `damped` / `archived` 三态流转。当用户与助手就某件事达成明确的翻篇或解决共识后，支流标记为 `damped`（截流），不再主动唤醒。 |
+| **生命周期状态机** | 支流状态为 `active`、`damped` 或 `merged`。常规召回过滤已截流或已合流的条目。自动截流默认关闭，调用方可显式启用 `allowAutoDamp: true`。 |
 | **时间衰减与免疫策略** | 综合字面/语义相关度、重要度、情绪峰值与指数半衰期计算召回优先级；核心偏好与里程碑可设为 `immune`（免疫衰减），并受单会话/全局配额上限约束。 |
 | **三档渐进式开关** | 支持 `off` / `shadow` / `active` 三档模式。`shadow` 模式仅执行 dry-run 检索与判定并写入审计日志，验证稳定后再切入 `active`。 |
-| **前缀缓存友好的拼装** | `composeRiver()` 采用滞回窗口锚点（`RECENT_CHAR_LOW_WATER` / `RECENT_CHAR_HIGH_WATER`）分批滑动近期对话，最大化保护 LLM Prefix Caching 命中率。 |
-| **防编造本地逐字核验** | 轮后 LLM 判定（`river-judge-llm.mjs`）与每日支流沉淀（`river-ingest.mjs`）均强制要求输出原话片段，并在本地与真实对话原文逐字比对，未命中即丢弃。 |
-| **可选语义与精排管线** | 支持本地 ONNX 向量（`@huggingface/transformers`）、兼容 `/v1/rerank` 的云端精排及冷归档回查，全程受严格检索耗时预算（`RIVER_RETRIEVAL_BUDGET_MS`）熔断保护。 |
+| **前缀缓存友好的拼装** | `composeRiver()` 采用滞回窗口锚点（`RECENT_CHAR_LOW_WATER` / `RECENT_CHAR_HIGH_WATER`）分批滑动近期对话，减少近期对话窗口移动带来的前缀变化。 |
+| **原话与偏移核验** | 轮后判定核验本轮对话中的引用。每日提炼把引用锚定到当前分片内的一条来源消息，保存原文与起止偏移。 |
+| **可选语义与精排管线** | 支持本地 ONNX 向量（`@huggingface/transformers`）、兼容 `/v1/rerank` 的云端精排及冷归档回查，可选检索阶段共享 `RIVER_RETRIEVAL_DEADLINE_MS` 时间预算。 |
 
 <br/>
 
@@ -63,7 +61,7 @@ flowchart TD
     LLM -->|"助手回复"| J["轮后判定 (river-judge.mjs / river-judge-llm.mjs)"]
     J -->|"逐字核验原话后更新状态"| S
     L[("每日对话流水")] -->|"异步批处理提炼"| I["支流沉淀 (river-ingest.mjs)"]
-    I -->|"原话核验 + 摘要去重"| S
+    I -->|"分片校验 + 原文偏移锚定 + 去重"| S
 ```
 
 <details>
@@ -93,6 +91,8 @@ memory-river/
 │   ├── river-mode.example.json    # 示例模式配置
 │   ├── river-state.example.jsonl  # 示例虚构支流数据
 │   └── quickstart.mjs             # 可直接运行的召回与拼装演示脚本
+├── tests/                         # 使用本地数据和模拟响应的回归测试
+├── CHANGELOG.md                    # 版本变更记录
 ├── .env.example                   # 环境变量声明模板
 ├── .gitignore
 ├── LICENSE                        # MIT License
@@ -114,13 +114,20 @@ memory-river/
 ```bash
 git clone https://github.com/Xm-Yt/memory-river.git
 cd memory-river
-cp .env.example .env
-node examples/quickstart.mjs
+npm run quickstart
+npm test
 ```
+
+### 提炼与核验的边界
+
+- 长对话按最多 16,000 个 UTF-16 单元分片，相邻分片通常重叠 256 个单元。分片边界会避开 Emoji 等字符的 UTF-16 代理对。每片的响应全部通过协议检查后才提交本次提炼。某片失败时，下次会从头重跑这一批。
+- 提炼匹配时会忽略空白和常见引号。`source_quote_start` 与 `source_quote_end` 是来源消息原始 `text` 的 UTF-16 偏移，结束位置不包含在内。用 `text.slice(start, end)` 可取回持久化的原文。读取旧记录时可能没有偏移字段。
+- 一条原话须完整落在同一分片的一条来源消息内。跨消息合并、多处分散的证据以及未被模型提取的内容仍可能遗漏。核验确认引用出现在原文中，摘要仍可能误解原意，召回也可能遗漏相关记忆。
+- 接入方应在验证会话授权后传入 `isOwner: true`。主人身份只由调用方授权。
 
 ### 环境变量说明
 
-完整模板请见 [`.env.example`](.env.example)：
+进程从环境变量读取配置。启用可选服务时，请在启动环境中载入所需配置。模板见 [`.env.example`](.env.example)。
 
 | 变量名 | 默认值 | 说明 |
 |---|---|---|
@@ -130,14 +137,13 @@ node examples/quickstart.mjs
 | `RIVER_SEMANTIC` | `off` | 本地向量语义召回开关 |
 | `RIVER_RERANK` | `off` | 云端 Rerank 精排开关 |
 | `RIVER_COLD_ARCHIVE` | `off` | 冷归档回查开关 |
-| `RIVER_LLM_BASE_URL` | `https://api.deepseek.com/chat/completions` | 轮后判定与支流提炼使用的 OpenAI 兼容接口 |
-| `RIVER_LLM_MODEL` | `deepseek-chat` | 判定与提炼模型名 |
-| `RIVER_LLM_API_KEY` | *(空)* | 判定与提炼模型 API Key |
-| `RIVER_RERANK_BASE_URL` | `https://api.siliconflow.cn/v1/rerank` | Rerank API 地址 |
-| `RIVER_RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Rerank 模型名 |
-| `RIVER_RERANK_API_KEY` | *(空)* | Rerank API Key |
+| `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | *(空)* | 分别使用对应厂商的官方地址。两者都配置时默认选 DeepSeek |
+| `RIVER_LLM_BASE_URL` / `RIVER_LLM_API_KEY` | *(空)* | 通用 Key 须与显式地址成对配置 |
+| `RIVER_LLM_MODEL` | 按地址选择 | DeepSeek 默认 `deepseek-chat`，OpenAI 默认 `gpt-4o-mini`。其他端点可显式配置模型 |
+| `RIVER_RERANK_BASE_URL` / `RIVER_RERANK_API_KEY` | *(空)* | 精排地址与凭证须同组填写，可选填 `RIVER_RERANK_MODEL`。优先使用完整的 `RIVER_RERANK_*` 组，其次用完整的旧 `RERANK_*` 组 |
+| `SILICONFLOW_API_KEY` | *(空)* | 没有完整精排配置组时，使用 SiliconFlow 官方地址与默认模型 `BAAI/bge-reranker-v2-m3` |
 | `RIVER_EMBED_MODEL` | `Xenova/bge-small-zh-v1.5` | 本地 ONNX 嵌入模型（需安装 `@huggingface/transformers`） |
-| `RIVER_RETRIEVAL_BUDGET_MS` | `1200` | 检索阶段硬超时预算（毫秒） |
+| `RIVER_RETRIEVAL_DEADLINE_MS` | `1100` | 检索预算（毫秒）。新值为空或无效时检查旧变量 `RIVER_RETRIEVAL_BUDGET_MS` |
 | `RIVER_ASSISTANT_NAME` | `Assistant` | 拼装历史时的助手称呼 |
 | `RIVER_USER_NAME` | `User` | 拼装历史时的用户称呼 |
 
@@ -147,18 +153,21 @@ node examples/quickstart.mjs
 
 ## English Overview
 
-**Memory River** is a lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with pure Node.js ESM and append-only JSONL ledgers.
+**Memory River** is a lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with Node.js ESM and local JSONL state files.
 
-- **Lifecycle-Aware Tributaries (`active` / `damped` / `archived`)**: Once both user and assistant agree an event is resolved, it is marked `damped` and filtered from active recall.
+- Tributaries have `active`, `damped`, or `merged` states. Automatic damping requires an explicit opt-in.
 - **Time Decay & Immune Policy**: Combines relevance, importance, emotional peak, and exponential half-life decay with per-conversation/global `immune` caps.
-- **Prefix-Caching Friendly**: Uses hysteresis-based recent-window anchoring to keep prompt prefixes byte-stable across turns.
-- **Verbatim Quote Verification**: Post-turn LLM judges and daily ingest extractors must supply exact quotes verified locally against real transcripts.
+- Recent-window anchoring reduces how often the prompt prefix changes.
+- Ingest verifies quotes within their source windows and records UTF-16 offsets into the original message. An extraction error aborts progress for the batch. Models can still miss facts or produce inaccurate summaries.
 
-Run the zero-dependency demo:
+The demo and offline tests run without installing dependencies.
 
 ```bash
-node examples/quickstart.mjs
+npm run quickstart
+npm test
 ```
+
+See the [changelog](CHANGELOG.md) for release notes.
 
 ---
 

@@ -18,15 +18,34 @@ const OPENAI_BASE_URL = 'https://api.openai.com/v1/chat/completions';
 const OPENAI_MODEL = 'gpt-4o-mini';
 
 export function resolveRiverLlmConfig({ apiKey, baseUrl, model, env = process.env } = {}) {
-  const explicitUrl = String(baseUrl ?? '').trim() || String(env?.RIVER_LLM_BASE_URL ?? '').trim();
-  const explicitKey = String(apiKey ?? '').trim() || String(env?.RIVER_LLM_API_KEY ?? '').trim();
+  const optionUrl = String(baseUrl ?? '').trim();
+  const optionKey = String(apiKey ?? '').trim();
+  const envUrl = String(env?.RIVER_LLM_BASE_URL ?? '').trim();
+  const envKey = String(env?.RIVER_LLM_API_KEY ?? '').trim();
   const deepseekKey = String(env?.DEEPSEEK_API_KEY ?? '').trim();
   const openaiKey = String(env?.OPENAI_API_KEY ?? '').trim();
-  const resolvedBaseUrl = explicitUrl || (explicitKey || deepseekKey ? DEFAULT_LLM_BASE_URL : OPENAI_BASE_URL);
-  const origin = new URL(resolvedBaseUrl).origin;
-  const isOpenai = origin === 'https://api.openai.com';
-  const providerKey = isOpenai ? openaiKey : origin === 'https://api.deepseek.com' ? deepseekKey : '';
-  const key = explicitKey || providerKey;
+  if ((envKey && !envUrl) || (optionKey && !optionUrl)) {
+    throw new Error('A generic River LLM API key requires an explicit base URL in the same configuration');
+  }
+
+  const resolvedBaseUrl = optionUrl || envUrl || (deepseekKey ? DEFAULT_LLM_BASE_URL : OPENAI_BASE_URL);
+  const endpoint = new URL(resolvedBaseUrl);
+  const host = endpoint.hostname.toLowerCase().replace(/\.$/, '');
+  const isOpenai = host === 'api.openai.com';
+  const isDeepseek = host === 'api.deepseek.com';
+  const providerKey = endpoint.protocol === 'https:' && !endpoint.port
+    ? (isOpenai ? openaiKey : isDeepseek ? deepseekKey : '')
+    : '';
+  const genericKey = optionKey || ((!optionUrl || optionUrl === envUrl) ? envKey : '');
+  const key = genericKey || providerKey;
+  // These prefixes identify OpenAI keys. A bare "sk-" is shared by providers.
+  const knownOpenaiKey = key && (key === openaiKey || /^sk-(?:proj|svcacct|admin)-/.test(key));
+  if ((isDeepseek && knownOpenaiKey) || (isOpenai && key && key === deepseekKey)) {
+    throw new Error('River LLM API key does not match the configured provider');
+  }
+  if ((isOpenai || isDeepseek) && endpoint.protocol !== 'https:') {
+    throw new Error('Official River LLM endpoints require HTTPS');
+  }
   if (!key) {
     throw new Error('Missing River LLM API key for the configured endpoint');
   }

@@ -8,12 +8,18 @@
 const DEFAULT_RETRIEVAL_MS = 1100;
 const MIN_OPTIONAL_MS = 30;
 
-export function createRiverRetrievalBudget(
-  ms = process.env.RIVER_RETRIEVAL_DEADLINE_MS?.trim() || process.env.RIVER_RETRIEVAL_BUDGET_MS,
-) {
-  const value = Number(ms);
-  const limitMs = ms !== undefined && String(ms).trim() && Number.isFinite(value) && value >= 0
-    ? value : DEFAULT_RETRIEVAL_MS;
+function parseBudgetMs(value) {
+  if (value == null || !String(value).trim()) return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+export function createRiverRetrievalBudget(ms) {
+  // Invalid and blank values both fall through to the next configured budget.
+  const limitMs = parseBudgetMs(ms)
+    ?? parseBudgetMs(process.env.RIVER_RETRIEVAL_DEADLINE_MS)
+    ?? parseBudgetMs(process.env.RIVER_RETRIEVAL_BUDGET_MS)
+    ?? DEFAULT_RETRIEVAL_MS;
   const startedAt = performance.now();
   const remaining = () => Math.max(0, limitMs - (performance.now() - startedAt));
 

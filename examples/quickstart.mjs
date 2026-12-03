@@ -1,5 +1,5 @@
 /**
- * Memory River (记忆长河) v0.2.1 — Quickstart Demo
+ * Memory River (记忆长河) v0.2.2 — Quickstart Demo
  *
  * 演示流程：
  *   1. 在系统临时目录创建沙盒 riverRoot，写入 examples/river-state.example.jsonl 中的 4 条虚构支流；

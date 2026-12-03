@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { composeRiver, runRiverPostTurn } from '../src/river-bridge.mjs';
 import { judgeRiverTurn } from '../src/river-judge.mjs';
-import { rerankTributaries, resolveRerankApiKey, resolveRerankBaseUrl, resolveRerankModel } from '../src/river-rerank.mjs';
+import { DEFAULT_RERANK_BASE_URL, DEFAULT_RERANK_MODEL, rerankTributaries } from '../src/river-rerank.mjs';
 import { createRiverRetrievalBudget } from '../src/river-retrieval-budget.mjs';
 import { createRiverStore } from '../src/river-store.mjs';
 
@@ -104,31 +104,44 @@ test('F06: a guest uses the ordinary private conversation branch unless explicit
   assert.doesNotMatch(desktop.prompt, /无需重新自我介绍/);
 });
 
-test('F07: rerank reads the new names, keeps legacy aliases and skips blank keys', async () => {
+test('F07: rerank uses a complete URL and key group, then falls back to SiliconFlow', async () => {
+  const currentUrl = 'https://rerank.example.test/v1/rerank';
+  const legacyUrl = 'https://legacy.example.test/v1/rerank';
   const env = {
     RIVER_RERANK_API_KEY: ' ',
-    RERANK_API_KEY: ' ',
-    SILICONFLOW_API_KEY: ' fallback-test ',
-    RIVER_RERANK_BASE_URL: ' https://rerank.example.test/v1/rerank ',
+    RIVER_RERANK_BASE_URL: ' ' + currentUrl + ' ',
     RIVER_RERANK_MODEL: ' example-reranker ',
-    RERANK_BASE_URL: 'https://legacy.example.test/v1/rerank',
+    RERANK_API_KEY: ' legacy-test ',
+    RERANK_BASE_URL: legacyUrl,
     RERANK_MODEL: 'legacy-reranker',
+    SILICONFLOW_API_KEY: ' fallback-test ',
   };
-  assert.equal(resolveRerankApiKey({ ...env, RERANK_API_KEY: ' legacy-test ' }), 'legacy-test');
-  assert.equal(resolveRerankApiKey({ ...env, RIVER_RERANK_API_KEY: ' preferred-test ' }), 'preferred-test');
-  assert.equal(resolveRerankBaseUrl({ ...env, RIVER_RERANK_BASE_URL: ' ' }), env.RERANK_BASE_URL);
-  assert.equal(resolveRerankModel({ ...env, RIVER_RERANK_MODEL: ' ' }), env.RERANK_MODEL);
+  const cases = [
+    [{ ...env, RIVER_RERANK_API_KEY: 'preferred-test' }, currentUrl, 'preferred-test', 'example-reranker'],
+    [env, legacyUrl, 'legacy-test', 'legacy-reranker'],
+    [{ ...env, RERANK_API_KEY: ' ' }, DEFAULT_RERANK_BASE_URL, 'fallback-test', DEFAULT_RERANK_MODEL],
+    [{ ...env, RERANK_BASE_URL: ' ', RIVER_RERANK_BASE_URL: ' ', RIVER_RERANK_API_KEY: 'unpaired-test' },
+      DEFAULT_RERANK_BASE_URL, 'fallback-test', DEFAULT_RERANK_MODEL],
+  ];
 
-  const requests = [];
-  const result = await rerankTributaries({
-    env, query: 'library', candidates: [{ trib: record }],
-    fetchFn: async (url, request) => {
-      requests.push([url, request.headers.Authorization, JSON.parse(request.body).model]);
-      return { ok: true, json: async () => ({ results: [{ index: 0, relevance_score: 0.9 }] }) };
-    },
+  for (const [fixtureEnv, url, key, model] of cases) {
+    const requests = [];
+    const result = await rerankTributaries({
+      env: fixtureEnv, query: 'library', candidates: [{ trib: record }],
+      fetchFn: async (target, request) => {
+        requests.push([target, request.headers.Authorization, JSON.parse(request.body).model]);
+        return { ok: true, json: async () => ({ results: [{ index: 0, relevance_score: 0.9 }] }) };
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(requests, [[url, 'Bearer ' + key, model]]);
+  }
+
+  const override = await rerankTributaries({
+    env, baseUrl: 'https://override.example.test/v1/rerank', candidates: [{ trib: record }],
+    fetchFn: () => assert.fail('an ambient key must not follow an unrelated URL override'),
   });
-  assert.equal(result.ok, true);
-  assert.deepEqual(requests, [['https://rerank.example.test/v1/rerank', 'Bearer fallback-test', 'example-reranker']]);
+  assert.equal(override.reason, 'missing_api_key');
 });
 
 test('F07: retrieval budget gives precedence to the current name and accepts the old alias', (t) => {
@@ -149,6 +162,10 @@ test('F07: retrieval budget gives precedence to the current name and accepts the
   process.env[legacy] = '1250';
   process.env[deadline] = ' ';
   assert.equal(createRiverRetrievalBudget().limitMs, 1250);
+  process.env[deadline] = 'invalid';
+  assert.equal(createRiverRetrievalBudget().limitMs, 1250);
+  process.env[legacy] = '-5';
+  assert.equal(createRiverRetrievalBudget().limitMs, 1100);
   process.env[deadline] = '0';
   assert.equal(createRiverRetrievalBudget().limitMs, 0);
   assert.equal(createRiverRetrievalBudget(500).limitMs, 500);

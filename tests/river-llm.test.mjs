@@ -18,7 +18,6 @@ for (const [name, createAdapter] of [
         deepseekUrl, 'deepseek-test', 'deepseek-chat'],
       [{ env: { DEEPSEEK_API_KEY: '  ', OPENAI_API_KEY: 'openai-test' } },
         openaiUrl, 'openai-test', 'gpt-4o-mini'],
-      [{ env: { RIVER_LLM_API_KEY: 'river-test' } }, deepseekUrl, 'river-test', 'deepseek-chat'],
       [{ env: { RIVER_LLM_BASE_URL: openaiUrl, OPENAI_API_KEY: 'openai-test', DEEPSEEK_API_KEY: 'deepseek-test' } },
         openaiUrl, 'openai-test', 'gpt-4o-mini'],
       [{ baseUrl: customUrl, apiKey: 'custom-test', model: 'custom-model', env: { OPENAI_API_KEY: 'openai-test' } },
@@ -43,6 +42,27 @@ for (const [name, createAdapter] of [
       });
       await run({ date: '2026-01-02', transcript: 'Example transcript' });
       assert.deepEqual(requests, [[url, 'Bearer ' + key, model, 'error']]);
+    }
+  });
+
+  test(`F01: ${name} blocks generic credentials without a paired URL and rejects cross-provider aliases`, async () => {
+    for (const [options, message] of [
+      [{ env: { RIVER_LLM_API_KEY: 'generic-test', DEEPSEEK_API_KEY: 'deepseek-test' } }, /requires an explicit base URL/],
+      [{ baseUrl: customUrl, env: { RIVER_LLM_API_KEY: 'generic-test' } }, /requires an explicit base URL/],
+      [{ apiKey: 'generic-test', env: {} }, /requires an explicit base URL/],
+      [{ env: {
+        RIVER_LLM_BASE_URL: deepseekUrl, RIVER_LLM_API_KEY: 'openai-test', OPENAI_API_KEY: 'openai-test',
+      } }, /does not match/],
+      [{ env: {
+        RIVER_LLM_BASE_URL: openaiUrl, RIVER_LLM_API_KEY: 'deepseek-test', DEEPSEEK_API_KEY: 'deepseek-test',
+      } }, /does not match/],
+      [{ baseUrl: deepseekUrl, apiKey: 'sk-proj-' + 'fixture', env: {} }, /does not match/],
+      [{ baseUrl: customUrl, env: {
+        RIVER_LLM_BASE_URL: deepseekUrl, RIVER_LLM_API_KEY: 'generic-test',
+      } }, /Missing River LLM API key/],
+    ]) {
+      const run = createAdapter({ ...options, fetchImpl: () => assert.fail('fetch must not be called') });
+      await assert.rejects(() => run({}), message);
     }
   });
 

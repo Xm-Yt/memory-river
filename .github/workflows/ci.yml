@@ -15,6 +15,8 @@ jobs:
         with:
           node-version: '20'
       - name: Syntax check all ESM modules
-        run: find src examples -name "*.mjs" -print0 | xargs -0 -n1 node --check
+        run: find src examples tests -name "*.mjs" -print0 | xargs -0 -n1 node --check
+      - name: Run offline tests
+        run: npm test
       - name: Run quickstart demo
         run: npm run quickstart

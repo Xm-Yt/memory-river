@@ -146,3 +146,101 @@ test('F03: a failed first extraction creates no cursor, while a valid empty one 
   const progress = JSON.parse(await readFile(progressPath, 'utf8'))[conversation + '::' + date];
   assert.equal(progress.last_processed_msg_id, message.id);
 });
+
+
+test('F02: similar summaries do not discard separate west and east room bookings from one message', async (t) => {
+  const { options, store } = await fixture(t);
+  const west = 'we reserved the west library room for Saturday';
+  const east = 'we reserved the east library room for Sunday';
+  await store.upsertTributary({
+    id: 'west-booking', conversation, flow_state: 'damped',
+    source_message_id: message.id, quote: west, summary: 'Library room reservation confirmed for Saturday',
+  });
+  const result = await ingestRiverDay({
+    ...options,
+    items: [{ ...message, text: west + '. Later, ' + east + '.' }],
+    extractor: async () => [{ ...candidate, quote: east, summary: 'Library room reservation confirmed for Sunday' }],
+  });
+  assert.equal(result.added, 1);
+  assert.equal((await store.getTributary(result.ids[0])).quote, east);
+});
+
+test('F05: UTF-16 windows cover a long message, protect emoji and anchor original evidence', async (t) => {
+  const { options, store } = await fixture(t);
+  const firstQuote = 'The \topening   landmark is the old observatory';
+  const overlapQuote = 'Overlap marker near the boundary';
+  const lastQuote = 'We delivered the telescope at the end';
+  const displayName = process.env.RIVER_USER_NAME || 'User';
+  const prefixLength = '[00:00] '.length + displayName.length + 1;
+  const bodyHead = firstQuote + '. ';
+  const renderedHead = bodyHead.replace(/\s+/g, ' ');
+  const emojiCrossingStart = 15999 - 256 - 1;
+  const beforeOverlap = bodyHead + 'x'.repeat(emojiCrossingStart - prefixLength - renderedHead.length) + '🛰️';
+  const middle = ' ' + overlapQuote + ' ';
+  const renderedSoFar = (beforeOverlap + middle).replace(/\s+/g, ' ');
+  const body = beforeOverlap + middle + 'y'.repeat(15999 - prefixLength - renderedSoFar.length)
+    + '😀' + 'z'.repeat(18500) + ' ' + lastQuote;
+  const windows = [];
+  const result = await ingestRiverDay({
+    ...options,
+    items: [{ ...message, text: '  ' + body }],
+    extractor: async ({ transcript }) => {
+      windows.push(transcript);
+      return [
+        { ...candidate, quote: firstQuote.replace(/\s+/g, ' '), summary: 'Original observatory identified as a landmark.' },
+        { ...candidate, quote: overlapQuote, summary: 'A marker was spotted near the bridge.' },
+        { ...candidate, quote: lastQuote, summary: 'Telescope delivery completed before departure.' },
+      ].filter((row) => transcript.includes(row.quote));
+    },
+    maxPerDay: 5,
+  });
+
+  assert.ok(windows.length >= 3);
+  assert.equal(windows[0].length, 15999);
+  assert.equal(windows[1].startsWith('🛰️'), true);
+  assert.ok(windows[1].includes('😀'));
+  assert.equal(windows.filter((window) => window.includes(overlapQuote)).length, 2);
+  for (const window of windows) {
+    assert.ok(window.length <= 16000);
+    assert.doesNotMatch(window, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  }
+
+  assert.equal(result.added, 3);
+  const records = await store.listAllTributaries();
+  assert.deepEqual(records.map((row) => row.quote), [firstQuote, overlapQuote, lastQuote]);
+  for (const row of records) {
+    assert.equal(row.source_quote_start, ('  ' + body).indexOf(row.quote));
+    assert.equal(('  ' + body).slice(row.source_quote_start, row.source_quote_end), row.quote);
+  }
+});
+
+test('F05: a later truncated chunk leaves progress and ledger untouched, then the full day can retry', async (t) => {
+  const { options, progressPath, store } = await fixture(t);
+  const firstQuote = 'The committee approved the budget';
+  const lastQuote = 'The final delivery arrived late';
+  const input = {
+    ...options,
+    items: [{ ...message, text: firstQuote + ' ' + 'x'.repeat(20000) + ' ' + lastQuote }],
+  };
+  let calls = 0;
+  await assert.rejects(() => ingestRiverDay({
+    ...input,
+    extractor: async (params) => {
+      calls += 1;
+      if (calls === 1) return [{ ...candidate, quote: firstQuote }];
+      return extractorFor('{"tributaries":[]}', 'length')(params);
+    },
+  }), /Incomplete/);
+  assert.equal(calls, 2);
+  await assert.rejects(() => readFile(progressPath), { code: 'ENOENT' });
+  assert.deepEqual(await store.listAllTributaries(), []);
+
+  const result = await ingestRiverDay({
+    ...input,
+    extractor: async () => [{ ...candidate, quote: firstQuote }],
+  });
+  assert.equal(result.added, 1);
+  assert.equal(result.rejected[0]?.reason, 'quote_not_found');
+  const progress = JSON.parse(await readFile(progressPath, 'utf8'))[conversation + '::' + date];
+  assert.equal(progress.last_processed_msg_id, message.id);
+});

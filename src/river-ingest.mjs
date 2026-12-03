@@ -2,7 +2,7 @@
  * 记忆长河 · 新支流自动沉淀管线 (river-ingest.mjs)
  *
  * 职责与护栏：
- *   1. 从指定日期的对话流水中，克制提炼真正值得长期记住的新支流（每天最多 0~3 条，宁缺毋滥）。
+ *   1. 从指定日期的对话流水中，分片提炼真正值得长期记住的新支流（默认每天最多 3 条）。
  *   2. 从环境变量读取 OpenAI 兼容 LLM 配置（RIVER_LLM_BASE_URL / RIVER_LLM_MODEL / RIVER_LLM_API_KEY），不挂载 tools，25 秒超时熔断。
  *   3. 本地硬核验：
  *      - `quote` 必须能在当天真实对话原文中核验命中（防编造原话）；
@@ -23,6 +23,7 @@ import { resolveRiverLlmConfig } from './river-judge-llm.mjs';
 
 const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
 const MAX_TRANSCRIPT_CHARS = 16000;
+const TRANSCRIPT_OVERLAP_CHARS = 256;
 
 function formatLocalIso(ms) {
   const d = new Date(Number(ms) || Date.now());
@@ -36,6 +37,71 @@ function normalizeForQuoteMatch(text) {
     .replace(/[\s\u3000]+/g, '')
     .replace(/[“”"'‘’`]/g, '')
     .trim();
+}
+
+function safeUtf16Boundary(text, index) {
+  const previousUnit = text.charCodeAt(index - 1);
+  const nextUnit = text.charCodeAt(index);
+  return previousUnit >= 0xD800 && previousUnit <= 0xDBFF && nextUnit >= 0xDC00 && nextUnit <= 0xDFFF
+    ? index - 1 : index;
+}
+
+function* transcriptWindows(transcript) {
+  let start = 0;
+  while (start < transcript.length) {
+    const end = safeUtf16Boundary(transcript, Math.min(start + MAX_TRANSCRIPT_CHARS, transcript.length));
+    yield { start, end, text: transcript.slice(start, end) };
+    if (end === transcript.length) return;
+    // A non-final window is at least MAX_TRANSCRIPT_CHARS - 1 units long.
+    start = safeUtf16Boundary(transcript, end - TRANSCRIPT_OVERLAP_CHARS);
+  }
+}
+
+function quoteOffsets(text) {
+  return Array.from(text.matchAll(/[^\s\u3000“”"'‘’`]/g), (match) => match.index);
+}
+
+function buildTranscript(messages) {
+  let nextStart = 0;
+  const rows = messages.map((message) => {
+    const time = message.at ? formatLocalIso(message.at).slice(11, 16) : '--:--';
+    const prefix = '[' + time + '] ' + message.speaker + '：';
+    const body = message.text.replace(/\s+/g, ' ');
+    const bodyStart = nextStart + prefix.length;
+    const bodyEnd = bodyStart + body.length;
+    nextStart = bodyEnd + 1;
+    return {
+      ...message, prefix, body, bodyStart, bodyEnd,
+      normalizedText: normalizeForQuoteMatch(message.text),
+      originalOffsets: quoteOffsets(message.rawText),
+      renderedOffsets: quoteOffsets(body),
+    };
+  });
+  const transcript = rows.map((row) => row.prefix + row.body).join('\n');
+  return { rows, transcript };
+}
+
+function findQuoteAnchor(message, normalizedQuote, window) {
+  let index = message.normalizedText.indexOf(normalizedQuote);
+  while (index !== -1) {
+    const lastIndex = index + normalizedQuote.length - 1;
+    const renderedStart = message.bodyStart + message.renderedOffsets[index];
+    const renderedEnd = message.bodyStart + message.renderedOffsets[lastIndex] + 1;
+    if (renderedEnd > window.end) return null;
+    const start = message.originalOffsets[index];
+    const end = message.originalOffsets[lastIndex] + 1;
+    if (renderedStart >= window.start
+        && safeUtf16Boundary(message.rawText, start) === start
+        && safeUtf16Boundary(message.rawText, end) === end) {
+      return { message, start, end };
+    }
+    index = message.normalizedText.indexOf(normalizedQuote, index + 1);
+  }
+  return null;
+}
+
+function sharesSource(row, message) {
+  return row.source_message_key ? row.source_message_key === message.key : row.source_message_id === message.id;
 }
 
 function quotesOverlapInMessage(message, storedQuote, candidateQuote) {
@@ -131,12 +197,12 @@ function countsTowardDailyQuota(row, conversation, date, prefix) {
 }
 
 const EXTRACT_SYSTEM_PROMPT = [
-  '你是「记忆长河」每日新支流提炼器。你的职责是从【当天完整对话】中，极其克制地挑选真正值得在未来几天甚至几个月被想起来的事件，凝练为 0 到 3 条新的「支流（tributary）」。',
+  '你是「记忆长河」每日新支流提炼器。你的职责是从【当天对话片段】中，极其克制地挑选真正值得在未来几天甚至几个月被想起来的事件，凝练为 0 到 3 条新的「支流（tributary）」。',
   '',
   '【宁缺毋滥原则】',
   '1. 普通寒暄、日常闲聊、纯技术排错/写代码过程、一时琐事，一律不要建支流！如果当天没有真正值得铭记的新事件、新约定、强烈情绪瞬间或关系进展，请直接返回 `{"tributaries": []}`。',
   '2. 严禁重复已有支流：参考【已有支流清单】，如果某件事已经在已有支流里（哪怕今天又顺嘴提了一句），绝对不要新建重复支流。',
-  '3. 每天最多输出 3 条。',
+  '3. 当前片段最多输出 3 条。',
   '',
   '【输出协议硬约束】',
   '只允许输出一个严格合法的 JSON 对象，禁止输出任何 Markdown 代码块或解释：',
@@ -145,7 +211,7 @@ const EXTRACT_SYSTEM_PROMPT = [
   '    {',
   '      "tags": ["2到4个简短中文关键词标签"],',
   '      "summary": "一句完整、客观、带日期或脉络的中文摘要（20~120字），写清楚发生了什么、谁说了什么、结果如何",',
-  '      "quote": "逐字摘自【当天完整对话】中某一条发言的连续原话片段（10~80字，一字不差，绝不改写拼接）",',
+  '      "quote": "逐字摘自【当天对话片段】中某一条发言的连续原话片段（10~80字，一字不差，绝不改写拼接）",',
   '      "emotion_peak": 0.78,',
   '      "importance": 4',
   '    }',
@@ -189,7 +255,7 @@ export function createLlmRiverExtractor({
       '【已有支流清单（禁止重复提炼）】',
       existingBrief || '（暂无）',
       '',
-      '【当天完整对话】',
+      '【当天对话片段】',
       transcript,
     ].join('\n');
 
@@ -238,14 +304,15 @@ function normalizeMessages(items) {
   const byKey = new Map();
   for (const item of Array.isArray(items) ? items : []) {
     const row = item?.row ?? item;
-    const text = String(row?.text ?? '').trim();
+    const rawText = String(row?.text ?? '');
+    const text = rawText.trim();
     if (!text) continue;
     const at = Number.isFinite(Number(row?.at)) ? Number(row.at) : (Date.parse(row?.at || '') || 0);
     const speaker = row?.self === true || row?.direction === 'out' || row?.role === 'assistant' ? assistantLabel : userLabel;
     const stableAt = Number.isFinite(at) && at > 0 ? at : 0;
     const id = String(row?.id ?? '').trim() || digest([stableAt, speaker, text]).slice(0, 24);
     const key = JSON.stringify([speaker, id]);
-    byKey.set(key, { id, key, speaker, text, at: stableAt, version: [key, digest([stableAt, text])] });
+    byKey.set(key, { id, key, speaker, text, rawText, at: stableAt, version: [key, digest([stableAt, text])] });
   }
   return [...byKey.values()].sort((a, b) => a.at - b.at || (a.id > b.id) - (a.id < b.id));
 }
@@ -291,12 +358,7 @@ export async function ingestRiverDay({
   const store = createRiverStore({ root: rRoot });
   const existing = await store.listAllTributaries();
 
-  // Build bounded transcript (keep tail if exceptionally long)
-  const lines = messages.map((m) => `[${m.at ? formatLocalIso(m.at).slice(11, 16) : '--:--'}] ${m.speaker}：${m.text.replace(/\s+/g, ' ')}`);
-  let transcript = lines.join('\n');
-  if (transcript.length > MAX_TRANSCRIPT_CHARS) {
-    transcript = transcript.slice(-MAX_TRANSCRIPT_CHARS);
-  }
+  const { rows: renderedMessages, transcript } = buildTranscript(messages);
 
   const existingBrief = existing
     .filter((row) => isCurrentTributary(row, conversation, nowMs))
@@ -305,12 +367,20 @@ export async function ingestRiverDay({
     .join('\n');
 
   const runExtract = extractor || createLlmRiverExtractor();
-  const extracted = await runExtract({ date, conversation, transcript, existingBrief });
-  const candidates = extractor ? validateTributaries(extracted) : extracted;
-  const normalizedMessages = messages.map((message) => ({
-    ...message,
-    normalizedText: normalizeForQuoteMatch(message.text),
-  }));
+  const candidates = [];
+  for (const window of transcriptWindows(transcript)) {
+    const extracted = await runExtract({ date, conversation, transcript: window.text, existingBrief });
+    const windowCandidates = extractor ? validateTributaries(extracted) : extracted;
+    const windowMessages = renderedMessages.filter((message) => message.bodyStart < window.end && message.bodyEnd > window.start);
+    for (const candidate of windowCandidates) {
+      const quote = candidate.quote.trim();
+      const normalizedQuote = normalizeForQuoteMatch(quote);
+      const anchors = normalizedQuote.length >= 4 && quote.length <= 180
+        ? windowMessages.map((message) => findQuoteAnchor(message, normalizedQuote, window)).filter(Boolean)
+        : [];
+      candidates.push({ candidate, quote, normalizedQuote, anchors });
+    }
+  }
 
   const slotLock = join(rRoot, 'ingest-commit', encodeURIComponent(stateKey));
   const commit = await enqueueWrite(slotLock, async () => {
@@ -326,10 +396,9 @@ export async function ingestRiverDay({
       const entries = [];
       const rejected = [];
 
-      for (const cand of candidates) {
+      for (const { candidate: cand, quote, normalizedQuote, anchors } of candidates) {
         if (entries.length >= remaining) break;
         const summary = cand.summary.trim().slice(0, 260);
-        const quote = cand.quote.trim().slice(0, 180);
         const tags = cand.tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 6);
         const { importance, emotion_peak: emotionPeak } = cand;
 
@@ -338,24 +407,30 @@ export async function ingestRiverDay({
         if (importance < 3 || importance > 5) { rejected.push({ reason: 'low_importance', summary }); continue; }
         if (emotionPeak < 0.45 || emotionPeak > 1) { rejected.push({ reason: 'low_emotion', summary }); continue; }
 
-        // Verbatim quote verification against the day's real messages
-        const normQuote = normalizeForQuoteMatch(quote);
-        if (normQuote.length < 4) { rejected.push({ reason: 'short_quote', summary }); continue; }
-        const matchingMessages = normalizedMessages.filter((message) => message.normalizedText.includes(normQuote));
-        const matchedMsg = matchingMessages[0];
-        if (!matchedMsg) { rejected.push({ reason: 'quote_not_found', summary, quote }); continue; }
+        if (normalizedQuote.length < 4) { rejected.push({ reason: 'short_quote', summary }); continue; }
+        if (quote.length > 180) { rejected.push({ reason: 'long_quote', summary }); continue; }
+        if (!anchors.length) { rejected.push({ reason: 'quote_not_found', summary, quote }); continue; }
+        const { message: matchedMsg, start, end } = anchors[0];
 
-        const duplicateSource = conversationRows.some((row) => matchingMessages.some((message) => {
-          const sameSource = row.source_message_key
-            ? row.source_message_key === message.key
-            : row.source_message_id === message.id;
-          return sameSource && quotesOverlapInMessage(message.normalizedText, normalizeForQuoteMatch(row.quote), normQuote);
-        }));
-        if (duplicateSource) { rejected.push({ reason: 'duplicate_source_quote', summary }); continue; }
-        const duplicateSummary = conversationRows.some((row) => jaccardBigrams(row.summary, summary) >= 0.55);
-        if (duplicateSummary) { rejected.push({ reason: 'duplicate_summary', summary }); continue; }
+        let duplicateReason = '';
+        for (const row of conversationRows) {
+          const storedQuote = normalizeForQuoteMatch(row.quote);
+          const sameSources = anchors.map(({ message }) => message).filter((message) => sharesSource(row, message));
+          if (sameSources.some((message) => quotesOverlapInMessage(message.normalizedText, storedQuote, normalizedQuote))) {
+            duplicateReason = 'duplicate_source_quote';
+            break;
+          }
 
-        const fingerprint = digest([conversation, date, matchedMsg.key, summary, normQuote]);
+          // A stored quote that cannot be located does not establish disjoint evidence.
+          const clearlyDisjoint = storedQuote && sameSources.length > 0
+            && sameSources.every((message) => message.normalizedText.includes(storedQuote));
+          if (!clearlyDisjoint && jaccardBigrams(row.summary, summary) >= 0.55) {
+            duplicateReason = 'duplicate_summary';
+          }
+        }
+        if (duplicateReason) { rejected.push({ reason: duplicateReason, summary }); continue; }
+
+        const fingerprint = digest([conversation, date, matchedMsg.key, summary, normalizedQuote]);
         const id = prefix + fingerprint.slice(0, 24);
         if (existingIds.has(id)) { rejected.push({ reason: 'duplicate_id', id }); continue; }
 
@@ -365,7 +440,7 @@ export async function ingestRiverDay({
           conversation,
           tags,
           summary,
-          quote,
+          quote: matchedMsg.rawText.slice(start, end),
           occurred_at: occurredAt,
           occurred_date: formatLocalIso(occurredAt),
           emotion_peak: Number(emotionPeak.toFixed(2)),
@@ -382,6 +457,8 @@ export async function ingestRiverDay({
           ...(receiptKey ? { ingest_turn_key: receiptKey } : {}),
           source_message_id: matchedMsg.id,
           source_message_key: matchedMsg.key,
+          source_quote_start: start,
+          source_quote_end: end,
           fact_fingerprint: fingerprint,
           state_history: [{
             from: 'ingest',

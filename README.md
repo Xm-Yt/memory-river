@@ -6,7 +6,9 @@
 
 [![CI](https://github.com/Xm-Yt/memory-river/actions/workflows/ci.yml/badge.svg)](https://github.com/Xm-Yt/memory-river/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/Release-v0.3.0-ff7aa8?style=flat-square)](https://github.com/Xm-Yt/memory-river/releases/tag/v0.3.0)
+[![npm ready](https://img.shields.io/badge/npm-Package%20Ready-ff7aa8?style=flat-square&logo=npm&logoColor=white)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-ff8fb8?style=flat-square&logo=node.js&logoColor=white)](package.json)
+![TypeScript](https://img.shields.io/badge/TypeScript-Types%20Built--in-f472b6?style=flat-square&logo=typescript&logoColor=white)
 ![ESM](https://img.shields.io/badge/Module-Pure%20ESM-c084fc?style=flat-square)
 ![Zero-Dep Core](https://img.shields.io/badge/Core-Zero--Dependency-f472b6?style=flat-square)
 [![License](https://img.shields.io/badge/License-MIT-fb7185?style=flat-square)](LICENSE)

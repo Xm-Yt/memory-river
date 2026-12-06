@@ -161,8 +161,8 @@ export function getRiverMode({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig,
 }
 
 /**
- * 1b. 读取语义召回独立开关：'off' | 'shadow' | 'active'（默认 'off'）。
- *     优先级：river-mode.json.semantic > process.env.RIVER_SEMANTIC > 'off'。
+ * 1b. 读取语义召回独立开关：'off' | 'shadow' | 'active'（默认 'shadow'）。
+ *     优先级：river-mode.json.semantic > process.env.RIVER_SEMANTIC > 'shadow'。
  */
 export function getRiverSemanticConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
   const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
@@ -198,7 +198,7 @@ export function getRiverSemanticConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, m
   }
 
   return {
-    semanticMode: semantic || 'off',
+    semanticMode: semantic || 'shadow',
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(tCos !== undefined ? { tCos } : {}),
     ...(tCosMid !== undefined ? { tCosMid } : {}),

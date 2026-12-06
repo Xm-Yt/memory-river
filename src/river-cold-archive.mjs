@@ -26,6 +26,7 @@ import {
 } from './river-rerank.mjs';
 import { resolveRiverRoot } from './river-store.mjs';
 import { embed as defaultLocalEmbed } from './lib/vectors.mjs';
+import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 
 export const COLD_ARCHIVE_FILENAME = 'cold-archive.jsonl';
 export const COLD_VECTORS_FILENAME = 'cold-archive-vectors.json';
@@ -192,6 +193,8 @@ export async function recallColdArchive({
   apiKey,
   env = process.env,
   retrievalBudget = null,
+  deletionIndex = null,
+  deletionRoot,
 } = {}) {
   const cMode = ['off', 'shadow', 'active'].includes(String(mode ?? '').trim().toLowerCase())
     ? String(mode).trim().toLowerCase()
@@ -224,6 +227,34 @@ export async function recallColdArchive({
       candidates: [],
       rerankPassedIds: [],
     };
+  }
+
+  let activeDeletionIndex = deletionIndex;
+  if (!activeDeletionIndex) {
+    try {
+      activeDeletionIndex = await loadDeletionIndex({ root: deletionRoot ?? root, readOnly: true });
+    } catch (err) {
+      return {
+        ok: false,
+        mode: cMode,
+        calledEmbedding: false,
+        calledRerank: false,
+        degraded: true,
+        timedOut: false,
+        skippedReason: 'deletion_ledger_unavailable',
+        reason: err?.code || 'DELETION_LEDGER_ERROR',
+        elapsedMs: Date.now() - t0,
+        preCos,
+        rerankThreshold,
+        topK,
+        top1Cosine: 0,
+        items: [],
+        prompt: '',
+        shadowItems: [],
+        candidates: [],
+        rerankPassedIds: [],
+      };
+    }
   }
 
   const trimmed = String(query ?? '').trim();
@@ -299,8 +330,18 @@ export async function recallColdArchive({
     };
   }
 
-  // 会话归属前置闸门：在计算 embedding / 余弦相似度与进入 rerank 之前严格按目标会话过滤
-  const eligiblePairs = data.pairs.filter((pair) => resolveColdArchiveConversation(pair.record) === targetConv);
+  // 会话归属前置闸门：在计算 embedding / 余弦相似度与进入 rerank 之前严格按目标会话与删除账本过滤
+  const eligiblePairs = data.pairs.filter((pair) => {
+    if (resolveColdArchiveConversation(pair.record) !== targetConv) return false;
+    if (isTributaryDeleted(activeDeletionIndex, pair.record, { conversation: targetConv })) return false;
+    if (isMessageDeleted(activeDeletionIndex, {
+      conversation: targetConv,
+      messageId: pair.record?.message_id ?? pair.record?.source_id ?? pair.record?.id,
+      sourceKey: pair.record?.source_key,
+      fingerprint: pair.record?.fingerprint,
+    })) return false;
+    return true;
+  });
   if (eligiblePairs.length === 0) {
     return {
       ok: true,

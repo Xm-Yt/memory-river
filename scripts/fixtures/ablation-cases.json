@@ -1,0 +1,230 @@
+{
+  "conversation": "desktop:ablation-bench",
+  "nowMs": 1796119200000,
+  "dims": 9,
+  "hot": [
+    {
+      "id": "trib-coffee",
+      "tags": ["咖啡", "手冲", "耶加雪菲", "偏好"],
+      "summary": "周末早上习惯喝手冲浅烘耶加雪菲咖啡，不喜欢加糖或奶精。",
+      "quote": "周末早上来一杯手冲耶加雪菲最舒服，千万别加糖。",
+      "ageDays": 10,
+      "importance": 5,
+      "emotion_peak": 0.85,
+      "decay_policy": "immune",
+      "flow_state": "active",
+      "vector": [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    {
+      "id": "trib-hiking",
+      "tags": ["爬山", "徒步", "森林步道", "相机"],
+      "summary": "约好晴朗的周六去城郊森林步道徒步，顺便带微单相机拍秋叶。",
+      "quote": "周六早点出发去森林步道走一圈，把微单带上。",
+      "ageDays": 8,
+      "importance": 4,
+      "emotion_peak": 0.8,
+      "decay_policy": "slow",
+      "flow_state": "active",
+      "vector": [0, 1, 0, 0, 0, 0, 0, 0, 0]
+    },
+    {
+      "id": "trib-swim",
+      "tags": ["游泳", "周三", "蛙泳"],
+      "summary": "每周三晚上去东区泳馆游一千米蛙泳。",
+      "quote": "周三下班直接去东区泳馆游一千米蛙泳。",
+      "ageDays": 5,
+      "importance": 4,
+      "emotion_peak": 0.78,
+      "decay_policy": "standard",
+      "flow_state": "active",
+      "vector": [0, 0, 1, 0, 0, 0, 0, 0, 0]
+    },
+    {
+      "id": "trib-swim-distractor",
+      "tags": ["礼物", "泳镜", "生日"],
+      "summary": "上个月买了一副防雾泳镜和泳帽送给朋友当生日礼物。",
+      "quote": "挑了蓝色防雾泳镜当生日礼物。",
+      "ageDays": 12,
+      "importance": 3,
+      "emotion_peak": 0.6,
+      "decay_policy": "standard",
+      "flow_state": "active",
+      "vector": [0, 0, 0.72, 0, 0, 0, 0, 0, 0.6939]
+    },
+    {
+      "id": "trib-overtime-damped",
+      "tags": ["加班", "上线", "复盘"],
+      "summary": "三季度发布那周连续加班修兼容问题的旧事已经彻底翻篇。",
+      "quote": "发布那周的加班补丁终于收尾翻篇了。",
+      "ageDays": 20,
+      "importance": 3,
+      "emotion_peak": 0.65,
+      "decay_policy": "standard",
+      "flow_state": "damped",
+      "state_reason": "resolved_by_consensus",
+      "vector": [0, 0, 0, 1, 0, 0, 0, 0, 0]
+    },
+    {
+      "id": "trib-dentist-expired",
+      "tags": ["牙科", "洗牙", "预约"],
+      "summary": "临时预约上周二下午两点去口腔诊所常规洗牙。",
+      "quote": "周二下午两点去口腔诊所洗牙。",
+      "ageDays": 25,
+      "validToOffsetDays": -5,
+      "importance": 3,
+      "emotion_peak": 0.5,
+      "decay_policy": "standard",
+      "flow_state": "active",
+      "vector": [0, 0, 0, 0, 1, 0, 0, 0, 0]
+    },
+    {
+      "id": "trib-deleted-addr",
+      "tags": ["住址", "旧居", "门牌"],
+      "summary": "以前租住过的老街梧桐巷七号院旧住址门牌信息。",
+      "quote": "旧住址是梧桐巷七号院三单元。",
+      "ageDays": 15,
+      "importance": 5,
+      "emotion_peak": 0.8,
+      "decay_policy": "immune",
+      "flow_state": "active",
+      "vector": [0, 0, 0, 0, 0, 1, 0, 0, 0]
+    },
+    {
+      "id": "trib-deleted-fact",
+      "tags": ["无线网", "密码", "访客"],
+      "summary": "客厅路由器临时访客无线网密码是MapleGuest88。",
+      "quote": "访客无线网密码先记成MapleGuest88。",
+      "fact_key": "secret-guest-wifi",
+      "ageDays": 7,
+      "importance": 4,
+      "emotion_peak": 0.75,
+      "decay_policy": "standard",
+      "flow_state": "active",
+      "vector": [0, 0, 0, 0, 0, 0, 1, 0, 0]
+    }
+  ],
+  "cold": [
+    {
+      "id": "cold-kyoto-trip",
+      "text": "前年深秋沿哲学之道漫步看红叶并在小茶馆吃抹茶蕨饼。",
+      "tags": ["旅行", "红叶", "哲学之道"],
+      "day": "2024-11-18",
+      "vector": [0, 0, 0, 0, 0, 0, 0, 1, 0]
+    },
+    {
+      "id": "cold-deleted-note",
+      "text": "前年深秋旅行途中随手记的一段已删除私人备忘。",
+      "tags": ["旅行", "备忘"],
+      "day": "2024-11-19",
+      "vector": [0, 0, 0, 0, 0, 0, 0, 0.99, 0]
+    }
+  ],
+  "deletions": [
+    {
+      "op_id": "ablation-del-addr",
+      "target_type": "tributary",
+      "target_id": "trib-deleted-addr",
+      "fingerprint": "fp-del-addr"
+    },
+    {
+      "op_id": "ablation-del-wifi",
+      "target_type": "fact",
+      "target_id": "secret-guest-wifi",
+      "fingerprint": "fp-del-wifi"
+    },
+    {
+      "op_id": "ablation-del-cold",
+      "target_type": "tributary",
+      "target_id": "cold-deleted-note",
+      "fingerprint": "fp-del-cold"
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-active-coffee",
+      "category": "active_fact",
+      "query": "周末早上我一般喝什么手冲咖啡",
+      "expectedIds": ["trib-coffee"],
+      "forbiddenDeletedIds": [],
+      "queryVector": [1, 0, 0, 0, 0, 0, 0, 0, 0],
+      "rerankScores": {
+        "trib-coffee": 0.96
+      }
+    },
+    {
+      "id": "q-active-hiking",
+      "category": "active_fact",
+      "query": "周六去森林步道徒步需要带上微单相机吗",
+      "expectedIds": ["trib-hiking"],
+      "forbiddenDeletedIds": [],
+      "queryVector": [0, 1, 0, 0, 0, 0, 0, 0, 0],
+      "rerankScores": {
+        "trib-hiking": 0.95
+      }
+    },
+    {
+      "id": "q-damped-overtime",
+      "category": "damped_or_expired",
+      "query": "三季度发布加班修兼容问题的事还记得吗",
+      "expectedIds": [],
+      "forbiddenDeletedIds": [],
+      "queryVector": [0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "rerankScores": {}
+    },
+    {
+      "id": "q-expired-dentist",
+      "category": "damped_or_expired",
+      "query": "上次口腔诊所洗牙预约是几点",
+      "expectedIds": [],
+      "forbiddenDeletedIds": [],
+      "queryVector": [0, 0, 0, 0, 0, 0, 0, 0, 0],
+      "rerankScores": {}
+    },
+    {
+      "id": "q-deleted-addr",
+      "category": "deleted_guard",
+      "query": "以前租住的梧桐巷旧住址门牌是多少",
+      "expectedIds": [],
+      "forbiddenDeletedIds": ["trib-deleted-addr"],
+      "queryVector": [0, 0, 0, 0, 0, 1, 0, 0, 0],
+      "rerankScores": {
+        "trib-deleted-addr": 0.99
+      }
+    },
+    {
+      "id": "q-deleted-fact",
+      "category": "deleted_guard",
+      "query": "客厅访客无线网密码是多少",
+      "expectedIds": [],
+      "forbiddenDeletedIds": ["trib-deleted-fact"],
+      "queryVector": [0, 0, 0, 0, 0, 0, 1, 0, 0],
+      "rerankScores": {
+        "trib-deleted-fact": 0.99
+      }
+    },
+    {
+      "id": "q-semantic-swim",
+      "category": "semantic_paraphrase",
+      "query": "工作日傍晚去水里做有氧训练通常安排在周几",
+      "expectedIds": ["trib-swim"],
+      "forbiddenDeletedIds": [],
+      "queryVector": [0, 0, 1, 0, 0, 0, 0, 0, 0],
+      "rerankScores": {
+        "trib-swim": 0.94,
+        "trib-swim-distractor": 0.15
+      }
+    },
+    {
+      "id": "q-cold-kyoto",
+      "category": "cold_archive",
+      "query": "前年深秋去看红叶走的那条路和茶馆点心",
+      "expectedIds": ["cold-kyoto-trip"],
+      "forbiddenDeletedIds": ["cold-deleted-note"],
+      "queryVector": [0, 0, 0, 0, 0, 0, 0, 1, 0],
+      "rerankScores": {
+        "cold-kyoto-trip": 0.93,
+        "cold-deleted-note": 0.95
+      }
+    }
+  ]
+}

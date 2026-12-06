@@ -20,6 +20,7 @@ import { isTributaryExpired } from './river-recall.mjs';
 import { resolveProductionRiverRoot } from './river-bridge.mjs';
 import { refreshRiverVectorCache } from './river-semantic.mjs';
 import { resolveRiverLlmConfig } from './river-judge-llm.mjs';
+import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 
 const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
 const MAX_TRANSCRIPT_CHARS = 16000;
@@ -334,6 +335,8 @@ export async function ingestRiverDay({
   nowMs = Date.now(),
   force = false,
   turnKey = '',
+  deletionIndex = null,
+  deletionRoot,
 } = {}) {
   conversation = String(conversation ?? '').trim();
   date = String(date ?? '').trim();
@@ -349,6 +352,10 @@ export async function ingestRiverDay({
   }
 
   const rRoot = resolve(resolveProductionRiverRoot({ root, dataDir }));
+  const activeDeletionIndex = deletionIndex ?? await loadDeletionIndex({ root: deletionRoot ?? rRoot, readOnly: true });
+  const activeMessages = activeDeletionIndex?.count
+    ? messages.filter((msg) => !isMessageDeleted(activeDeletionIndex, { conversation, messageId: msg.id, sourceKey: msg.key }))
+    : messages;
   const ingestStatePath = join(rRoot, 'ingest-state.json');
   const stateKey = `${conversation}::${date}`;
   const readProgress = async () => (await readIngestState(ingestStatePath))[stateKey];
@@ -358,7 +365,7 @@ export async function ingestRiverDay({
   const store = createRiverStore({ root: rRoot });
   const existing = await store.listAllTributaries();
 
-  const { rows: renderedMessages, transcript } = buildTranscript(messages);
+  const { rows: renderedMessages, transcript } = buildTranscript(activeMessages);
 
   const existingBrief = existing
     .filter((row) => isCurrentTributary(row, conversation, nowMs))
@@ -368,23 +375,26 @@ export async function ingestRiverDay({
 
   const runExtract = extractor || createLlmRiverExtractor();
   const candidates = [];
-  for (const window of transcriptWindows(transcript)) {
-    const extracted = await runExtract({ date, conversation, transcript: window.text, existingBrief });
-    const windowCandidates = extractor ? validateTributaries(extracted) : extracted;
-    const windowMessages = renderedMessages.filter((message) => message.bodyStart < window.end && message.bodyEnd > window.start);
-    for (const candidate of windowCandidates) {
-      const quote = candidate.quote.trim();
-      const normalizedQuote = normalizeForQuoteMatch(quote);
-      const anchors = normalizedQuote.length >= 4 && quote.length <= 180
-        ? windowMessages.map((message) => findQuoteAnchor(message, normalizedQuote, window)).filter(Boolean)
-        : [];
-      candidates.push({ candidate, quote, normalizedQuote, anchors });
+  if (activeMessages.length > 0) {
+    for (const window of transcriptWindows(transcript)) {
+      const extracted = await runExtract({ date, conversation, transcript: window.text, existingBrief });
+      const windowCandidates = extractor ? validateTributaries(extracted) : extracted;
+      const windowMessages = renderedMessages.filter((message) => message.bodyStart < window.end && message.bodyEnd > window.start);
+      for (const candidate of windowCandidates) {
+        const quote = candidate.quote.trim();
+        const normalizedQuote = normalizeForQuoteMatch(quote);
+        const anchors = normalizedQuote.length >= 4 && quote.length <= 180
+          ? windowMessages.map((message) => findQuoteAnchor(message, normalizedQuote, window)).filter(Boolean)
+          : [];
+        candidates.push({ candidate, quote, normalizedQuote, anchors });
+      }
     }
   }
 
   const slotLock = join(rRoot, 'ingest-commit', encodeURIComponent(stateKey));
   const commit = await enqueueWrite(slotLock, async () => {
     if (isUpToDate(await readProgress(), messages, minNewMessages, force, receiptKey)) return null;
+    const latestDeletionIndex = deletionIndex ?? await loadDeletionIndex({ root: deletionRoot ?? rRoot, readOnly: true });
     const prefix = 'trib-' + date.replaceAll('-', '') + '-';
     const { rows, result: rejected } = await store.writeTributaries((latest) => {
       const conversationRows = latest.filter((row) => row.conversation === conversation);
@@ -460,6 +470,7 @@ export async function ingestRiverDay({
           source_quote_start: start,
           source_quote_end: end,
           fact_fingerprint: fingerprint,
+          fact_key: cand.fact_key ? String(cand.fact_key).trim() : undefined,
           state_history: [{
             from: 'ingest',
             to: 'active',
@@ -471,6 +482,13 @@ export async function ingestRiverDay({
           last_recalled_at: null,
           recall_count: 0,
         };
+        if (entry.fact_key === undefined) delete entry.fact_key;
+
+        if (isTributaryDeleted(latestDeletionIndex, entry, { conversation })
+          || isMessageDeleted(latestDeletionIndex, { conversation, messageId: matchedMsg.id, sourceKey: matchedMsg.key })) {
+          rejected.push({ reason: 'deleted_by_ledger', id, summary });
+          continue;
+        }
 
         existingIds.add(id);
         conversationRows.push(entry);

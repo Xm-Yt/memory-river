@@ -21,6 +21,7 @@ import { createRiverStore } from './river-store.mjs';
 import { describeGap, toMs } from './lib/time-anchor.mjs';
 import { isTributaryExpired } from './river-policy.mjs';
 export { isTributaryExpired } from './river-policy.mjs';
+import { isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 import {
   DEFAULT_MARGIN_MIN,
   DEFAULT_SEMANTIC_MODEL,
@@ -406,6 +407,8 @@ export async function recallTributaries({
   signal = null,
   deadlineMs = 0,
   prefetchedTributaries = null,
+  deletionIndex = null,
+  deletionRoot,
 } = {}) {
   const isCancelled = () => Boolean(signal?.aborted) || (deadlineMs > 0 && performance.now() >= deadlineMs);
   if (isCancelled()) {
@@ -502,6 +505,22 @@ export async function recallTributaries({
     };
   }
 
+  let activeDeletionIndex = deletionIndex;
+  if (!activeDeletionIndex) {
+    try {
+      activeDeletionIndex = await loadDeletionIndex({ root: deletionRoot ?? root, readOnly: true });
+    } catch (error) {
+      return {
+        items: [],
+        prompt: '',
+        blocked: [],
+        degraded: true,
+        skippedReason: 'deletion_ledger_unavailable',
+        deletionError: error?.code || 'DELETION_LEDGER_ERROR',
+      };
+    }
+  }
+
   let all;
   if (Array.isArray(prefetchedTributaries)) {
     all = prefetchedTributaries;
@@ -538,6 +557,15 @@ export async function recallTributaries({
     if ((i & 15) === 0 && retrievalBudget?.remaining() === 0) break;
     const trib = all[i];
     if (trib.conversation !== conv) continue;
+
+    if (isTributaryDeleted(activeDeletionIndex, trib, { conversation: conv })) {
+      blocked.push({
+        id: trib.id,
+        flow_state: trib.flow_state,
+        reason: '已被删除账本排除',
+      });
+      continue;
+    }
 
     // 校准 3：时间因果闸门 —— 拒绝召回在当前 nowMs 尚未发生的未来支流
     const occurredMs = toMs(trib.occurred_at);

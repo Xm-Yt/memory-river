@@ -9,14 +9,21 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: ${{ matrix.node-version }}
+      - name: Run sanitize check
+        run: npm run sanitize-check
       - name: Syntax check all ESM modules
-        run: find src examples tests -name "*.mjs" -print0 | xargs -0 -n1 node --check
+        run: find src examples tests scripts -name "*.mjs" -print0 | xargs -0 -n1 node --check
       - name: Run offline tests
         run: npm test
       - name: Run quickstart demo
         run: npm run quickstart
+      - name: Run offline A/B/C/D ablation eval
+        run: npm run eval:ablation

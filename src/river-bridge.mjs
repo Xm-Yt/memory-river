@@ -53,6 +53,7 @@ import { readSystemEvents } from './lib/system-events.mjs';
 import { sectionBudget, OUTPUT_RESERVE_TOKENS } from './lib/budget-room.mjs';
 import { readLab, renderLab } from './lib/voice-lab.mjs';
 import { loadKnowledgePointers } from './lib/knowledge-card-index.mjs';
+import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 
 export const VALID_RIVER_MODES = new Set(['off', 'shadow', 'active']);
 const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
@@ -461,11 +462,28 @@ const TODAY_TOP_MIN_IMPORTANCE = 3;
  * 2026-11-21 加：当天写进去的支流只在语义命中时才注入，最近几轮聊别的就把它刷没了 ——
  * 泛问「今天有什么大事」于是答不上来。置顶是给当天留的一个固定位置，不是新的一层记忆。
  */
-export async function readTodayTopTributaries({ root, conversation, nowMs = Date.now(), limit = 2, snapshot }) {
+export async function readTodayTopTributaries({
+  root,
+  conversation,
+  nowMs = Date.now(),
+  limit = 2,
+  snapshot,
+  deletionIndex = null,
+  deletionRoot,
+}) {
   const conv = String(conversation ?? '').trim();
   if (!conv) return [];
   const safeNowMs = Number(nowMs);
   if (!Number.isFinite(safeNowMs) || safeNowMs <= 0) return [];
+
+  let activeDeletionIndex = deletionIndex;
+  if (!activeDeletionIndex && (deletionRoot || root)) {
+    try {
+      activeDeletionIndex = await loadDeletionIndex({ root: deletionRoot ?? root, readOnly: true });
+    } catch {
+      return [];
+    }
+  }
 
   const all = snapshot ?? await createRiverStore({ root }).listAllTributaries();
   const dayStart = new Date(safeNowMs);
@@ -480,6 +498,7 @@ export async function readTodayTopTributaries({ root, conversation, nowMs = Date
       if (t.superseded_by || isTributaryExpired(t, safeNowMs)) return false;
       const tc = String(t.conversation ?? '').trim();
       if (!tc || tc !== conv) return false;
+      if (isTributaryDeleted(activeDeletionIndex, t, { conversation: conv })) return false;
       const at = parseValidOccurredMs(t.occurred_at);
       if (!Number.isFinite(at) || at < from || at >= to) return false;
       if (isFutureTimestamp(at, safeNowMs, CAUSALITY_TOLERANCE_MS)) return false;
@@ -552,6 +571,13 @@ export async function composeRiver({
 
   const sections = [];
   const retrievalBudget = createRiverRetrievalBudget(retrievalDeadlineMs);
+  let deletionIndex = null;
+  let deletionLedgerError = null;
+  try {
+    deletionIndex = await loadDeletionIndex({ root: rRoot, readOnly: probe === true });
+  } catch (error) {
+    deletionLedgerError = error?.code || 'DELETION_LEDGER_ERROR';
+  }
   const loadSnapshot = createRiverStore({ root: rRoot }).listAllTributaries()
     .then((rows) => ({ rows }), (error) => ({ error }));
   const historyItems = store && typeof store.readToday === 'function'
@@ -583,10 +609,16 @@ export async function composeRiver({
   // (3) 今日置顶（当天支流里最多 2 条，一条一行，带日期）
   //     只占几行：不抢主河道，也不占近几轮的位；读不到就整段不出现。
   const todayTopIds = new Set();
-  if (isOwner) {
+  if (isOwner && !deletionLedgerError) {
     try {
       const snapshot = await retrievalBudget.run(() => loadSnapshot, null);
-      const todayTop = await readTodayTopTributaries({ conversation, nowMs, limit: 2, snapshot: snapshot?.rows ?? [] });
+      const todayTop = await readTodayTopTributaries({
+        conversation,
+        nowMs,
+        limit: 2,
+        snapshot: snapshot?.rows ?? [],
+        deletionIndex,
+      });
       if (todayTop.length) {
         for (const item of todayTop) {
           const topId = String(item?.id ?? '').trim();
@@ -641,6 +673,7 @@ export async function composeRiver({
   for (const item of historyItems) {
     const row = item?.row ?? {};
     if (blind && row.self) continue;
+    if (!deletionLedgerError && isMessageDeleted(deletionIndex, { conversation, messageId: row.id })) continue;
     const rawBody = String(row.text ?? '').trim();
     const quotedWho = row.replyTo?.role === 'assistant' ? DEFAULT_ASSISTANT_NAME : (isOwner ? DEFAULT_USER_NAME : '对方');
     const quotePrefix = row.replyTo && typeof row.replyTo === 'object' && String(row.replyTo.text ?? '').trim()
@@ -893,8 +926,16 @@ export async function composeRiver({
   // (8) 记忆长河支流按需召回（未触发时 0 注入，触发时仅注入 Top 1~3 条带真实发生时间锚点的支流）
   const semCfg = getRiverSemanticConfig({ dataDir, modeConfig: turnModeConfig });
   const rerankCfg = getRiverRerankConfig({ dataDir, modeConfig: turnModeConfig });
-  const snapshot = await retrievalBudget.run(() => loadSnapshot, null);
-  const recallRes = snapshot?.rows ? await recallTributaries({
+  const snapshot = deletionLedgerError ? null : await retrievalBudget.run(() => loadSnapshot, null);
+  const recallRes = deletionLedgerError
+    ? {
+        items: [],
+        prompt: '',
+        degraded: true,
+        skippedReason: 'deletion_ledger_unavailable',
+        deletionError: deletionLedgerError,
+      }
+    : snapshot?.rows ? await recallTributaries({
     conversation,
     matchedTags: [],
     query: String(text ?? ''),
@@ -902,6 +943,7 @@ export async function composeRiver({
     root: rRoot,
     retrievalBudget,
     prefetchedTributaries: snapshot.rows,
+    deletionIndex,
     semanticMode: semCfg.semanticMode,
     semanticOptions: {
       ...(semCfg.timeoutMs !== undefined ? { timeoutMs: semCfg.timeoutMs } : {}),
@@ -961,12 +1003,14 @@ export async function composeRiver({
   let coldRes = null;
   let coldRows = [];
   if (effectiveColdMode !== 'off') {
-    const skipReason = allRecalledItems.length ? 'hot_river_hit'
+    const skipReason = deletionLedgerError ? 'deletion_ledger_unavailable'
+      : allRecalledItems.length ? 'hot_river_hit'
       : recallRes.metaFiltered ? 'meta_filtered'
       : recallRes.skippedReason === 'query_too_long' ? recallRes.skippedReason : null;
     const skipCold = (reason) => ({
       ok: true, mode: effectiveColdMode, calledEmbedding: false, calledRerank: false,
-      degraded: reason === 'retrieval_deadline', timedOut: reason === 'retrieval_deadline',
+      degraded: reason === 'retrieval_deadline' || reason === 'deletion_ledger_unavailable',
+      timedOut: reason === 'retrieval_deadline',
       skippedReason: reason, items: [], prompt: '', elapsedMs: 0,
     });
     if (skipReason || !retrievalBudget.hasTime()) {
@@ -978,6 +1022,7 @@ export async function composeRiver({
         conversation: String(conversation ?? '').trim(),
         root: rRoot,
         mode: effectiveColdMode,
+        deletionIndex,
         preCos: coldArchiveOptions?.preCos ?? coldCfg.preCos,
         topK: coldArchiveOptions?.topK ?? coldCfg.topK,
         rerankThreshold: coldArchiveOptions?.rerankThreshold ?? coldCfg.rerankThreshold,

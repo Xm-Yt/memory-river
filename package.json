@@ -1,22 +1,29 @@
 {
   "name": "memory-river",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Memory River (记忆长河) — A lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI.",
   "type": "module",
-  "main": "./src/river-bridge.mjs",
+  "main": "./src/index.mjs",
   "exports": {
-    ".": "./src/river-bridge.mjs",
+    ".": "./src/index.mjs",
+    "./bridge": "./src/river-bridge.mjs",
+    "./boundaries": "./src/river-boundaries.mjs",
     "./store": "./src/river-store.mjs",
     "./recall": "./src/river-recall.mjs",
+    "./cold-archive": "./src/river-cold-archive.mjs",
     "./judge": "./src/river-judge.mjs",
     "./judge-llm": "./src/river-judge-llm.mjs",
     "./ingest": "./src/river-ingest.mjs",
     "./semantic": "./src/river-semantic.mjs",
     "./rerank": "./src/river-rerank.mjs",
-    "./policy": "./src/river-policy.mjs"
+    "./policy": "./src/river-policy.mjs",
+    "./deletions": "./src/river-deletions.mjs",
+    "./write-sync": "./src/river-write-sync.mjs"
   },
   "scripts": {
     "quickstart": "node examples/quickstart.mjs",
+    "sanitize-check": "node scripts/sanitize-check.mjs",
+    "eval:ablation": "node scripts/ablation-eval.mjs",
     "test": "node --test tests/"
   },
   "keywords": [

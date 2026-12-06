@@ -70,7 +70,15 @@ flowchart TD
 ```text
 memory-river/
 ├── assets/                        # README 视觉资源（Hero Banner 与分节头图）
+├── scripts/
+│   ├── ablation-eval.mjs          # A/B/C/D 离线消融评测脚本
+│   ├── sanitize-check.mjs         # 私域信息与密钥泄漏扫描脚本
+│   └── fixtures/
+│       └── ablation-cases.json    # 纯合成离线消融评测夹具
 ├── src/
+│   ├── index.mjs                  # v0.3.0 4-op 统一公开门面（含 v0.2.2 全量重导出）
+│   ├── river-boundaries.mjs       # 3 个用户边界动作（forget / quiet / restore）
+│   ├── river-deletions.mjs        # SHA-256 哈希链删除排除账本与校验索引
 │   ├── river-bridge.mjs           # 核心桥接与上下文拼装（composeRiver / runRiverPostTurn）
 │   ├── river-store.mjs            # JSONL 状态账本、文件锁与原子写入
 │   ├── river-recall.mjs           # 热河道召回、时间衰减与渲染
@@ -90,8 +98,8 @@ memory-river/
 │   ├── MAIN-RIVER.example.md      # 示例核心人设底稿
 │   ├── river-mode.example.json    # 示例模式配置
 │   ├── river-state.example.jsonl  # 示例虚构支流数据
-│   └── quickstart.mjs             # 可直接运行的召回与拼装演示脚本
-├── tests/                         # 使用本地数据和模拟响应的回归测试
+│   └── quickstart.mjs             # 4-op 与上下文拼装演示脚本
+├── tests/                         # 离线回归、删除账本、边界动作、API 与消融测试
 ├── CHANGELOG.md                    # 版本变更记录
 ├── .env.example                   # 环境变量声明模板
 ├── .gitignore
@@ -116,7 +124,57 @@ git clone https://github.com/Xm-Yt/memory-river.git
 cd memory-river
 npm run quickstart
 npm test
+npm run eval:ablation
+npm run sanitize-check
 ```
+
+### 4-op 公开 API 快速上手（`createMemoryRiver`）
+
+主入口 `memory-river`（`src/index.mjs`）提供 `createMemoryRiver()` 4-op 门面（`write` / `recall` / `update` / `delete`），同时 100% 重导出 `v0.2.2` 的 `composeRiver` 等桥接函数：
+
+```js
+import { createMemoryRiver } from 'memory-river';
+
+const river = createMemoryRiver({ root: './data/river', conversation: 'private:demo' });
+
+await river.write({
+  id: 'trib-tea',
+  tags: ['乌龙茶', '偏好'],
+  summary: '下午习惯喝无糖冷泡冻顶乌龙。',
+  quote: '下午来一瓶冷泡冻顶乌龙最清爽。',
+  fact_key: 'drink:oolong',
+  importance: 4,
+  emotion_peak: 0.75,
+});
+
+const recalled = await river.recall('下午一般喝什么乌龙茶');
+await river.update('trib-tea', { action: 'quiet', reason: '暂时不提' });
+await river.update('trib-tea', { action: 'restore', reason: '用户重提' });
+await river.delete({ id: 'trib-tea', reason: '用户要求彻底忘记' });
+```
+
+### 三个用户边界动作（`src/river-boundaries.mjs`）
+
+遵循「可以暂时想不起来，但不能擅自决定用户不再重要」原则，提供与 HTTP 路由和宿主人物无关的 3 个标准动作：
+
+| 动作 | 语义与账本行为 |
+|---|---|
+| **`forgetMemory`** | **硬删除**：向 `memory-governance/river-deletions.jsonl` 写入 SHA-256 哈希链记录（支持 `tributary` / `message` / `fact` 与幂等 `opId`），同步降权活跃支流；全链路（热召回、冷档案、每日提炼、上下文拼装）零泄露且禁止复活。 |
+| **`quietMemory`** | **静默降权**：先校验删除账本（已硬删则返回 `DELETED_IN_LEDGER`）；否则调用 `dampTributary` 将支流置为 `damped`（不写删除账本，保留可审计记录但不再主动浮出）。 |
+| **`restoreMemory`** | **恢复记忆**：先校验删除账本（目标 ID 或其 `fact_key` 已在账本中则严格 fail-closed 返回 `DELETED_IN_LEDGER` 拒绝复活）；否则调用 `reopenTributary` 恢复为 `active`。 |
+
+### 离线 A/B/C/D 消融评测（`npm run eval:ablation`）
+
+在 8 条涵盖活跃事实、静默/过期旧事、删除账本防线、零字面重叠语义改写与冷档长尾的纯合成用例上实测：
+
+| Group | Config | Precision | Recall | F1 | Deletion Leakage |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **A** (`baseline`) | Literal/tag matching only (no lifecycle, no deletions) | 33.3% | 50.0% | 40.0% | 66.7% |
+| **B** (`+governance`) | Lifecycle + expiry + river-deletions ledger | 100.0% | 50.0% | 66.7% | 0.0% |
+| **C** (`+semantic`) | B + deterministic local semantic fusion | 75.0% | 75.0% | 75.0% | 0.0% |
+| **D** (`full-river`) | C + rerank + cold archive + deletion ledger | 100.0% | 100.0% | 100.0% | 0.0% |
+
+> `D` 组相比纯字面/标签基线 `A` 组综合 **F1 提升 +60.0pp**，且治理后的 **B/C/D 三组删除泄露率均为 0.0%**。
 
 ### 提炼与核验的边界
 
@@ -155,6 +213,7 @@ npm test
 
 **Memory River** is a lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with Node.js ESM and local JSONL state files.
 
+- **4-op API & Boundary Governance (v0.3.0)**: `createMemoryRiver()` exposes `write`, `recall`, `update`, and `delete` alongside `forgetMemory`, `quietMemory`, and `restoreMemory`, backed by a tamper-evident SHA-256 hash-chain deletion ledger (`src/river-deletions.mjs`) with 0.0% deletion leakage across hot recall, cold archive, and ingest.
 - Tributaries have `active`, `damped`, or `merged` states. Automatic damping requires an explicit opt-in.
 - **Time Decay & Immune Policy**: Combines relevance, importance, emotional peak, and exponential half-life decay with per-conversation/global `immune` caps.
 - Recent-window anchoring reduces how often the prompt prefix changes.
@@ -165,6 +224,8 @@ The demo and offline tests run without installing dependencies.
 ```bash
 npm run quickstart
 npm test
+npm run eval:ablation
+npm run sanitize-check
 ```
 
 See the [changelog](CHANGELOG.md) for release notes.

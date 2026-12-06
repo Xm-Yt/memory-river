@@ -1,0 +1,216 @@
+export declare const FLOW_STATES: readonly ['active', 'damped', 'merged'];
+export type FlowState = (typeof FLOW_STATES)[number];
+export type DecayPolicy = 'immune' | 'slow' | 'standard';
+
+export declare const DEFAULT_RIVER_ROOT: string;
+export declare const DEFAULT_LOCK_STALE_MS: number;
+export declare const DEFAULT_LOCK_TIMEOUT_MS: number;
+
+export interface ImmuneLimits {
+  perConversation: number;
+  global: number;
+}
+
+export interface StateHistoryEvent {
+  from: FlowState | 'seed';
+  to: FlowState;
+  reason: string;
+  operator: string;
+  evidence?: string;
+  at: number | string;
+}
+
+export interface Tributary {
+  id: string;
+  conversation: string;
+  tags: string[];
+  summary?: string;
+  text?: string;
+  quote?: string;
+  fact_key?: string;
+  fingerprint?: string | null;
+  fact_fingerprint?: string | null;
+  occurred_at: number | string;
+  occurred_date?: string;
+  last_recalled_at: number | string | null;
+  emotion_peak: number;
+  importance: number;
+  recall_count: number;
+  decay_policy?: DecayPolicy;
+  decay_policy_set_by?: string;
+  decay_policy_set_at?: number;
+  valid_to?: number | string | null;
+  superseded_by?: string | null;
+  merged_into?: string;
+  flow_state: FlowState;
+  state_reason: string;
+  state_history: StateHistoryEvent[];
+  updated_at: number | string;
+  last_turn_key?: string;
+  applied_turn_keys?: string[];
+  [key: string]: unknown;
+}
+
+export interface TributaryInput {
+  id: string;
+  conversation?: string;
+  tags?: string[];
+  summary?: string;
+  text?: string;
+  quote?: string;
+  fact_key?: string;
+  factKey?: string;
+  fingerprint?: string | null;
+  fact_fingerprint?: string | null;
+  occurred_at?: number | string;
+  occurred_date?: string;
+  last_recalled_at?: number | string | null;
+  emotion_peak?: number;
+  importance?: number;
+  recall_count?: number;
+  decay_policy?: DecayPolicy;
+  valid_to?: number | string | null;
+  flow_state?: FlowState;
+  state_reason?: string;
+  state_history?: StateHistoryEvent[];
+  updated_at?: number | string;
+  [key: string]: unknown;
+}
+
+export interface FileLockOptions {
+  staleMs?: number;
+  timeoutMs?: number;
+  retryMinMs?: number;
+  retryMaxMs?: number;
+  createParent?: boolean;
+}
+
+export interface WriteTributariesPlanResult<TResult = unknown> {
+  entries?: TributaryInput[];
+  result?: TResult;
+}
+
+export interface WriteTributariesOptions {
+  nowMs?: number;
+  initialize?: boolean;
+}
+
+export interface WriteTributariesResult<TResult = unknown> {
+  rows: Tributary[];
+  result?: TResult;
+  alreadyExists?: boolean;
+}
+
+export interface MarkEffectiveRecallResult {
+  ok: boolean;
+  blocked: boolean;
+  stale?: boolean;
+  flow_state?: FlowState;
+  reason?: string;
+  tributary: Tributary | null;
+}
+
+export interface DampTributaryMeta {
+  operator?: string;
+  evidence?: string;
+}
+
+export interface MarkMergedMeta {
+  targetId: string;
+  operator?: string;
+  evidence?: string;
+}
+
+export interface ReopenTributaryOptions {
+  reason: string;
+  operator?: string;
+  evidence: string;
+  updatedAt?: number;
+}
+
+export interface ApplyTurnDecisionDampInput {
+  id: string;
+  reason?: string;
+  operator?: string;
+  evidence?: string;
+  user_quote?: string;
+}
+
+export interface ApplyTurnDecisionRecallInput {
+  id: string;
+}
+
+export interface ApplyTurnDecisionsOptions {
+  damped?: Array<string | ApplyTurnDecisionDampInput>;
+  recalled?: Array<string | ApplyTurnDecisionRecallInput>;
+  nowMs?: number;
+  turnKey?: string;
+  conversation?: string;
+}
+
+export interface ApplyTurnDecisionsResult {
+  ok: true;
+  idempotentSkipped: boolean;
+  damped: Tributary[];
+  recalled: Tributary[];
+}
+
+export interface RiverStore {
+  readonly root: string;
+  statePath(): string;
+  getTributary(id: string): Promise<Tributary | null>;
+  listAllTributaries(): Promise<Tributary[]>;
+  upsertTributary(entry: TributaryInput): Promise<Tributary>;
+  writeTributaries<TResult = unknown>(
+    plan: (existing: Tributary[]) => WriteTributariesPlanResult<TResult>,
+    options?: WriteTributariesOptions,
+  ): Promise<WriteTributariesResult<TResult>>;
+  reconcileImmuneCapacity(nowMs?: number): Promise<void>;
+  markEffectiveRecall(id: string, recalledAt?: number): Promise<MarkEffectiveRecallResult>;
+  dampTributary(
+    id: string,
+    reason?: string,
+    updatedAt?: number,
+    meta?: DampTributaryMeta,
+  ): Promise<Tributary>;
+  markMerged(
+    id: string,
+    reason: string,
+    updatedAt?: number,
+    meta?: MarkMergedMeta,
+  ): Promise<Tributary>;
+  reopenTributary(id: string, options: ReopenTributaryOptions): Promise<Tributary>;
+  applyTurnDecisions(options?: ApplyTurnDecisionsOptions): Promise<ApplyTurnDecisionsResult>;
+  listActiveTributaries(options?: { conversation?: string }): Promise<Tributary[]>;
+}
+
+export declare function waitForPendingWrite(filePath: string): Promise<unknown> | undefined;
+
+export declare function withCrossProcessFileLock<T>(
+  filePath: string,
+  task: () => Promise<T> | T,
+  options?: FileLockOptions,
+): Promise<T>;
+
+export declare function enqueueWrite<T>(
+  filePath: string,
+  task: () => Promise<T> | T,
+  lockOptions?: FileLockOptions,
+): Promise<T>;
+
+export declare function resolveRiverRoot(root?: string): string;
+
+export declare function createRiverStore(options?: {
+  root?: string;
+  immuneLimits?: ImmuneLimits;
+}): RiverStore;
+
+export declare const upsertTributary: RiverStore['upsertTributary'];
+export declare const markEffectiveRecall: RiverStore['markEffectiveRecall'];
+export declare const dampTributary: RiverStore['dampTributary'];
+export declare const markMerged: RiverStore['markMerged'];
+export declare const reopenTributary: RiverStore['reopenTributary'];
+export declare const applyTurnDecisions: RiverStore['applyTurnDecisions'];
+export declare const listActiveTributaries: RiverStore['listActiveTributaries'];
+export declare const getTributary: RiverStore['getTributary'];
+export declare const listAllTributaries: RiverStore['listAllTributaries'];

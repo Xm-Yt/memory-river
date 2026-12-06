@@ -4,12 +4,35 @@
   "description": "Memory River (记忆长河) — A lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI.",
   "type": "module",
   "main": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "files": [
+    "src/",
+    "types/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
   "exports": {
-    ".": "./src/index.mjs",
-    "./bridge": "./src/river-bridge.mjs",
-    "./boundaries": "./src/river-boundaries.mjs",
-    "./store": "./src/river-store.mjs",
-    "./recall": "./src/river-recall.mjs",
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.mjs"
+    },
+    "./bridge": {
+      "types": "./types/bridge.d.ts",
+      "default": "./src/river-bridge.mjs"
+    },
+    "./boundaries": {
+      "types": "./types/boundaries.d.ts",
+      "default": "./src/river-boundaries.mjs"
+    },
+    "./store": {
+      "types": "./types/store.d.ts",
+      "default": "./src/river-store.mjs"
+    },
+    "./recall": {
+      "types": "./types/recall.d.ts",
+      "default": "./src/river-recall.mjs"
+    },
     "./cold-archive": "./src/river-cold-archive.mjs",
     "./judge": "./src/river-judge.mjs",
     "./judge-llm": "./src/river-judge-llm.mjs",
@@ -17,7 +40,10 @@
     "./semantic": "./src/river-semantic.mjs",
     "./rerank": "./src/river-rerank.mjs",
     "./policy": "./src/river-policy.mjs",
-    "./deletions": "./src/river-deletions.mjs",
+    "./deletions": {
+      "types": "./types/deletions.d.ts",
+      "default": "./src/river-deletions.mjs"
+    },
     "./write-sync": "./src/river-write-sync.mjs"
   },
   "scripts": {

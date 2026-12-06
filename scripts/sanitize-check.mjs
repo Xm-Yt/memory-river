@@ -6,7 +6,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const REPO_ROOT = resolve(__dirname, '..');
 
-const SCAN_DIRS = ['src', 'tests', 'examples', 'scripts'];
+const SCAN_DIRS = ['src', 'types', 'tests', 'examples', 'scripts'];
 const SCAN_FILES = ['README.md', 'CHANGELOG.md', '.env.example'];
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const SELF_REL_PATH = 'scripts/sanitize-check.mjs';

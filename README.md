@@ -75,7 +75,7 @@ npm run eval:ablation   # 运行 A/B/C/D 离线消融评测
 npm run sanitize-check  # 运行私域信息与密钥泄漏扫描
 ```
 
-*(同时 100% 兼容 `v0.2.2`：主入口仍全量重导出 `composeRiver`、`runRiverPostTurn`、`getRiverMode` 等桥接函数。)*
+*(同时 100% 兼容 `v0.2.2`：主入口仍全量重导出 `composeRiver`、`runRiverPostTurn`、`getRiverMode` 等桥接函数，且已内置 TypeScript 类型声明 `types/`。)*
 
 ---
 
@@ -183,6 +183,7 @@ memory-river/
 │   ├── river-recall-stats.mjs     # 召回命中统计
 │   ├── river-write-sync.mjs       # Markdown 记忆与热河道同步
 │   └── lib/                       # 基础工具库（原子写、时间锚、向量、Token 估算等）
+├── types/                         # 内置 TypeScript 类型声明（.d.ts）
 ├── examples/
 │   ├── MAIN-RIVER.example.md      # 示例核心人设底稿
 │   ├── river-mode.example.json    # 示例模式配置
@@ -232,7 +233,7 @@ memory-river/
 
 **Memory River** is a governance-first, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with pure Node.js ESM and local JSONL state files.
 
-- **4-op Public API (`src/index.mjs`)**: `createMemoryRiver()` exposes `write`, `recall`, `update`, and `delete` while re-exporting all `v0.2.2` `river-bridge.mjs` functions for 100% backward compatibility.
+- **4-op Public API (`src/index.mjs`)**: `createMemoryRiver()` exposes `write`, `recall`, `update`, and `delete` while re-exporting all `v0.2.2` `river-bridge.mjs` functions for 100% backward compatibility (with built-in TypeScript declarations in `types/`).
 - **3 User Boundary Actions (`src/river-boundaries.mjs`)**: `forgetMemory` (irreversible hash-chain deletion), `quietMemory` (reversible `damped` quiet), and `restoreMemory` (controlled `damped -> active` restore with `DELETED_IN_LEDGER` anti-resurrection guard).
 - **Tamper-Evident Deletion Ledger (`src/river-deletions.mjs`)**: SHA-256 hash-chained JSONL ledger with atomic checkpoints, `+1` crash roll-forward recovery, and cross-process locking—enforcing **0.0% deletion leakage** across recall, cold archive, and daily ingest.
 - **Reproducible Offline Ablation (`npm run eval:ablation`)**: Improves overall F1 from **40.0%** (Group A baseline) to **100.0%** (Group D full-river) across 8 deterministic synthetic queries with 0.0% deletion leakage on all governed groups.

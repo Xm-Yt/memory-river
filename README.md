@@ -1,25 +1,27 @@
 <div align="center">
 
-[![中文](https://img.shields.io/badge/%E4%B8%AD%E6%96%87-ff7aa8?style=for-the-badge)](#中文)
-[![English](https://img.shields.io/badge/English-c084fc?style=for-the-badge)](#english)
-[![Quickstart](https://img.shields.io/badge/Quickstart-f472b6?style=for-the-badge)](#quickstart)
-
-<br/>
-
 <img src="assets/hero-banner.svg" alt="Memory River Hero Banner" width="100%" />
 
 <br/>
 
-![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-ff8fb8?style=flat-square&logo=node.js&logoColor=white)
+[![CI](https://github.com/Xm-Yt/memory-river/actions/workflows/ci.yml/badge.svg)](https://github.com/Xm-Yt/memory-river/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/Release-v0.3.0-ff7aa8?style=flat-square)](https://github.com/Xm-Yt/memory-river/releases/tag/v0.3.0)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-ff8fb8?style=flat-square&logo=node.js&logoColor=white)](package.json)
 ![ESM](https://img.shields.io/badge/Module-Pure%20ESM-c084fc?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-fb7185?style=flat-square)
 ![Zero-Dep Core](https://img.shields.io/badge/Core-Zero--Dependency-f472b6?style=flat-square)
+[![License](https://img.shields.io/badge/License-MIT-fb7185?style=flat-square)](LICENSE)
 
-*一个轻量、带生命周期管理的经历记忆与上下文拼装引擎*
+*Governance-first episodic memory & context-composition engine for conversational AI.*  
+*一个面向对话式 AI 的轻量级、治理优先记忆与上下文拼装引擎。*
 
-[![Run Demo](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C_Quickstart-ff7aa8?style=for-the-badge)](#quickstart)
-[![Architecture](https://img.shields.io/badge/%E6%9E%B6%E6%9E%84%E6%95%B0%E6%8D%AE%E6%B5%81-ffe4f0?style=for-the-badge)](#architecture)
-[![Env Config](https://img.shields.io/badge/%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F-f3e8ff?style=for-the-badge)](#config)
+<br/>
+
+[![中文](https://img.shields.io/badge/%E4%B8%AD%E6%96%87-ff7aa8?style=for-the-badge)](#中文)
+[![English](https://img.shields.io/badge/English-c084fc?style=for-the-badge)](#english)
+[![30s Quickstart](https://img.shields.io/badge/30s_Quickstart-f472b6?style=for-the-badge)](#quickstart)
+[![Ablation](https://img.shields.io/badge/Ablation_Eval-fda4af?style=for-the-badge)](#ablation)
+[![Exports](https://img.shields.io/badge/Exports-f3e8ff?style=for-the-badge)](#exports)
+[![Architecture](https://img.shields.io/badge/Architecture-ffe4f0?style=for-the-badge)](#architecture)
 
 </div>
 
@@ -29,24 +31,106 @@
 
 <img src="assets/sec-intro.svg" alt="INTRO | 简介" width="100%" />
 
-**Memory River（记忆长河）** 是一个面向对话式 AI 的轻量级、带生命周期管理的经历记忆与上下文拼装引擎。使用 Node.js ESM 与本地 JSONL 状态文件，无需外部向量数据库即可运行。
+> **核心原则**：**「可以暂时想不起来，但不能擅自决定用户不再重要。」**
 
-它将核心人设视作奔流不息的**主河道（Main River）**，将一次次具体的对话经历、约定与偏好抽象为汇入其中的**支流（Tributaries）**。每条支流包含情绪峰值、重要度和生命周期状态，可随时间衰减，也可手动截流。
+**Memory River（记忆长河）** 将核心人设视作奔流不息的**主河道（Main River）**，将具体的对话经历、约定与偏好沉淀为**支流（Tributaries）**，并以不可篡改的**SHA-256 哈希链删除账本**守住用户遗忘边界——无需外部向量数据库即可零依赖运行（Node.js >= 20）。
 
-<br/>
+<a id="quickstart"></a>
+
+### 30 秒上手（4-op API + 离线验证）
+
+```js
+import { createMemoryRiver } from 'memory-river';
+
+const river = createMemoryRiver({ root: './data/river', conversation: 'private:demo' });
+
+// 1. Write（自动校验删除账本，禁止已硬删条目复活）
+await river.write({
+  id: 'trib-tea',
+  tags: ['乌龙茶', '偏好'],
+  summary: '下午习惯喝无糖冷泡冻顶乌龙。',
+  quote: '下午来一瓶冷泡冻顶乌龙最清爽。',
+  fact_key: 'drink:oolong',
+  importance: 4,
+  emotion_peak: 0.75,
+});
+
+// 2. Recall（时间衰减 + 删除过滤 + 可选语义/精排/冷档）
+const recalled = await river.recall('下午一般喝什么乌龙茶');
+
+// 3. Update（支持常规字段补丁，以及 quiet / restore / merge 动作）
+await river.update('trib-tea', { action: 'quiet', reason: '暂时不提' });
+await river.update('trib-tea', { action: 'restore', reason: '用户重提' });
+
+// 4. Delete（写入 SHA-256 哈希链删除账本并同步清理活跃状态）
+await river.delete({ id: 'trib-tea', reason: '用户要求彻底忘记' });
+```
+
+```bash
+git clone https://github.com/Xm-Yt/memory-river.git
+cd memory-river
+npm run quickstart      # 运行 Write -> Recall -> Quiet -> Restore -> Delete 完整离线演示
+npm test                # 运行 37 项离线回归与边界测试
+npm run eval:ablation   # 运行 A/B/C/D 离线消融评测
+npm run sanitize-check  # 运行私域信息与密钥泄漏扫描
+```
+
+*(同时 100% 兼容 `v0.2.2`：主入口仍全量重导出 `composeRiver`、`runRiverPostTurn`、`getRiverMode` 等桥接函数。)*
+
+---
 
 <img src="assets/sec-features.svg" alt="FEATURES | 核心能力" width="100%" />
 
-| 能力模块 | 核心机制与设计亮点 |
+| 能力模块 | 核心机制 |
 |---|---|
-| **生命周期状态机** | 支流状态为 `active`、`damped` 或 `merged`。常规召回过滤已截流或已合流的条目。自动截流默认关闭，调用方可显式启用 `allowAutoDamp: true`。 |
-| **时间衰减与免疫策略** | 综合字面/语义相关度、重要度、情绪峰值与指数半衰期计算召回优先级；核心偏好与里程碑可设为 `immune`（免疫衰减），并受单会话/全局配额上限约束。 |
-| **三档渐进式开关** | 支持 `off` / `shadow` / `active` 三档模式。`shadow` 模式仅执行 dry-run 检索与判定并写入审计日志，验证稳定后再切入 `active`。 |
-| **前缀缓存友好的拼装** | `composeRiver()` 采用滞回窗口锚点（`RECENT_CHAR_LOW_WATER` / `RECENT_CHAR_HIGH_WATER`）分批滑动近期对话，减少近期对话窗口移动带来的前缀变化。 |
-| **原话与偏移核验** | 轮后判定核验本轮对话中的引用。每日提炼把引用锚定到当前分片内的一条来源消息，保存原文与起止偏移。 |
-| **可选语义与精排管线** | 支持本地 ONNX 向量（`@huggingface/transformers`）、兼容 `/v1/rerank` 的云端精排及冷归档回查，可选检索阶段共享 `RIVER_RETRIEVAL_DEADLINE_MS` 时间预算。 |
+| **SHA-256 删除账本** | `src/river-deletions.mjs` 维护物理隔离的 `memory-governance/river-deletions.jsonl` 与检查点，支持跨进程文件锁、幂等 `op_id`、`+1` 前滚恢复与 fail-closed 校验；已全链路接入热召回、冷档案、每日提炼与上下文拼装。 |
+| **生命周期与免疫衰减** | 支流状态分为 `active`、`damped`、`merged`，默认关闭自动截流（需显式 `allowAutoDamp: true`）；按相关度、重要度、情绪峰值与半衰期排序，`immune` 记忆受单会话/全局配额约束。 |
+| **三档渐进式开关** | 支持 `off` / `shadow` / `active`。`shadow` 模式仅执行 dry-run 检索与判定并落盘审计，零副作用验证后再切换 `active`。 |
+| **前缀缓存友好拼装** | `composeRiver()` 采用滞回窗口锚点（`1800`–`3200` 字符）分批滑动近期对话，减少模型前缀缓存失效。 |
+| **原话核验与可选检索** | 提炼阶段锚定 UTF-16 原文起止偏移；支持本地 ONNX 向量（`@huggingface/transformers`）、`/v1/rerank` 云端精排及冷档案兜底，共享 `RIVER_RETRIEVAL_DEADLINE_MS` 预算。 |
 
-<br/>
+### 三个用户边界动作（`src/river-boundaries.mjs`）
+
+| 动作 | 目标类型 | 账本与状态机行为 |
+|---|---|---|
+| **`forgetMemory`** | `tributary` / `message` / `fact` | **硬删除**：向哈希链账本追加记录（支持幂等 `opId`），并同步降权活跃支流；后续召回、冷档、提炼零泄露且禁止复活。 |
+| **`quietMemory`** | `tributary` | **静默降权**：先校验删除账本（已硬删则返回 `DELETED_IN_LEDGER`）；否则置为 `damped`（不写删除账本，保留记录但不再主动浮出）。 |
+| **`restoreMemory`** | `tributary` | **恢复记忆**：先校验删除账本（ID 或 `fact_key` 已硬删则严格 fail-closed 返回 `DELETED_IN_LEDGER` 拒绝复活）；否则恢复为 `active`。 |
+
+<a id="ablation"></a>
+
+### 离线 A/B/C/D 消融评测（`npm run eval:ablation`）
+
+在 8 条涵盖活跃事实、静默/过期旧事、删除账本防线、零字面重叠语义改写与冷档长尾的纯合成用例上实测：
+
+| Group | Config | Precision | Recall | F1 | Deletion Leakage |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **A** (`baseline`) | Literal/tag matching only (no lifecycle, no deletions) | 33.3% | 50.0% | 40.0% | 66.7% |
+| **B** (`+governance`) | Lifecycle + expiry + river-deletions ledger | 100.0% | 50.0% | 66.7% | 0.0% |
+| **C** (`+semantic`) | B + deterministic local semantic fusion | 75.0% | 75.0% | 75.0% | 0.0% |
+| **D** (`full-river`) | C + rerank + cold archive + deletion ledger | 100.0% | 100.0% | 100.0% | 0.0% |
+
+> `D` 组相比纯字面/标签基线 `A` 组综合 **F1 提升 +60.0pp**，且 **B/C/D 三组删除泄露率均为 0.0%**。
+
+<a id="exports"></a>
+
+### 子路径导出速查
+
+| 导出路径 | 目标模块 | 用途 |
+|---|---|---|
+| `memory-river` | `src/index.mjs` | 4-op `createMemoryRiver()`、3 边界动作及 v0.2.2 全量桥接 |
+| `memory-river/boundaries` | `src/river-boundaries.mjs` | `forgetMemory` / `quietMemory` / `restoreMemory` |
+| `memory-river/deletions` | `src/river-deletions.mjs` | SHA-256 删除账本读写、校验与过滤辅助函数 |
+| `memory-river/bridge` | `src/river-bridge.mjs` | `composeRiver`、`runRiverPostTurn` 与模式配置 |
+| `memory-river/store` | `src/river-store.mjs` | JSONL 状态存储、跨进程锁与事务写入 |
+| `memory-river/recall` | `src/river-recall.mjs` | 热河道召回、时间衰减与渲染 |
+| `memory-river/cold-archive` | `src/river-cold-archive.mjs` | 去噪冷档案粗排与精排回查 |
+| `memory-river/ingest` | `src/river-ingest.mjs` | 每日对话分片提炼与原文偏移锚定 |
+| `memory-river/judge` / `judge-llm` | `src/river-judge*.mjs` | 轮后状态判定、逐字核验与 OpenAI 兼容适配器 |
+| `memory-river/semantic` / `rerank` | `src/river-semantic.mjs` / `rerank.mjs` | 本地向量侧边缓存与云端 `/v1/rerank` 精排 |
+| `memory-river/policy` / `write-sync` | `src/river-policy.mjs` / `write-sync.mjs` | 衰减/免疫配额策略与 Markdown 写入同步 |
+
+---
 
 <a id="architecture"></a>
 <img src="assets/sec-arch.svg" alt="ARCHITECTURE | 架构与数据流" width="100%" />
@@ -54,14 +138,19 @@
 ```mermaid
 flowchart TD
     U["用户消息 + 会话 ID"] --> R["热河道召回 (river-recall.mjs)"]
+    D[("SHA-256 删除账本 (river-deletions.mjs)")] -->|"fail-closed 零泄露过滤"| R
+    D -->|"防复活校验"| I["支流沉淀 (river-ingest.mjs)"]
+    D -->|"边界守卫"| B["边界动作 / 4-op API (index.mjs / boundaries)"]
     S[("river-state.jsonl (river-store.mjs)")] --> R
+    B --> S
+    B --> D
     R -->|"可选：本地向量 + 云端 Rerank + 冷归档"| C["上下文拼装 (river-bridge.mjs)"]
     P["MAIN-RIVER.md (主河道核心人设)"] --> C
     C -->|"Token 预算裁剪 + 前缀缓存锚点"| LLM["主对话模型"]
     LLM -->|"助手回复"| J["轮后判定 (river-judge.mjs / river-judge-llm.mjs)"]
     J -->|"逐字核验原话后更新状态"| S
-    L[("每日对话流水")] -->|"异步批处理提炼"| I["支流沉淀 (river-ingest.mjs)"]
-    I -->|"分片校验 + 原文偏移锚定 + 去重"| S
+    L[("每日对话流水")] -->|"分片校验 + 原文偏移锚定"| I
+    I --> S
 ```
 
 <details>
@@ -109,101 +198,31 @@ memory-river/
 
 </details>
 
-<br/>
-
-<a id="quickstart"></a>
 <a id="config"></a>
-<img src="assets/sec-quickstart.svg" alt="QUICKSTART | 快速开始" width="100%" />
 
-### 运行示例（零外部依赖）
+<details>
+<summary><b>展开查看：提炼核验边界与环境变量配置（.env.example）</b></summary>
 
-环境要求：**Node.js >= 20.0.0**。核心字面/标签召回与上下文拼装无需安装任何 npm 依赖即可直接运行：
+#### 提炼与核验边界
+- 长对话按最多 16,000 个 UTF-16 单元分片（相邻分片重叠 256 个单元，避开 UTF-16 代理对），全部通过校验才提交；失败片可安全重试。
+- `source_quote_start` / `source_quote_end` 为来源消息原始 `text` 的 UTF-16 半开区间偏移，可用 `text.slice(start, end)` 取回原文。
+- 接入方应在验证会话授权后传入 `isOwner: true`；主人身份仅由调用方显式授权。
 
-```bash
-git clone https://github.com/Xm-Yt/memory-river.git
-cd memory-river
-npm run quickstart
-npm test
-npm run eval:ablation
-npm run sanitize-check
-```
-
-### 4-op 公开 API 快速上手（`createMemoryRiver`）
-
-主入口 `memory-river`（`src/index.mjs`）提供 `createMemoryRiver()` 4-op 门面（`write` / `recall` / `update` / `delete`），同时 100% 重导出 `v0.2.2` 的 `composeRiver` 等桥接函数：
-
-```js
-import { createMemoryRiver } from 'memory-river';
-
-const river = createMemoryRiver({ root: './data/river', conversation: 'private:demo' });
-
-await river.write({
-  id: 'trib-tea',
-  tags: ['乌龙茶', '偏好'],
-  summary: '下午习惯喝无糖冷泡冻顶乌龙。',
-  quote: '下午来一瓶冷泡冻顶乌龙最清爽。',
-  fact_key: 'drink:oolong',
-  importance: 4,
-  emotion_peak: 0.75,
-});
-
-const recalled = await river.recall('下午一般喝什么乌龙茶');
-await river.update('trib-tea', { action: 'quiet', reason: '暂时不提' });
-await river.update('trib-tea', { action: 'restore', reason: '用户重提' });
-await river.delete({ id: 'trib-tea', reason: '用户要求彻底忘记' });
-```
-
-### 三个用户边界动作（`src/river-boundaries.mjs`）
-
-遵循「可以暂时想不起来，但不能擅自决定用户不再重要」原则，提供与 HTTP 路由和宿主人物无关的 3 个标准动作：
-
-| 动作 | 语义与账本行为 |
-|---|---|
-| **`forgetMemory`** | **硬删除**：向 `memory-governance/river-deletions.jsonl` 写入 SHA-256 哈希链记录（支持 `tributary` / `message` / `fact` 与幂等 `opId`），同步降权活跃支流；全链路（热召回、冷档案、每日提炼、上下文拼装）零泄露且禁止复活。 |
-| **`quietMemory`** | **静默降权**：先校验删除账本（已硬删则返回 `DELETED_IN_LEDGER`）；否则调用 `dampTributary` 将支流置为 `damped`（不写删除账本，保留可审计记录但不再主动浮出）。 |
-| **`restoreMemory`** | **恢复记忆**：先校验删除账本（目标 ID 或其 `fact_key` 已在账本中则严格 fail-closed 返回 `DELETED_IN_LEDGER` 拒绝复活）；否则调用 `reopenTributary` 恢复为 `active`。 |
-
-### 离线 A/B/C/D 消融评测（`npm run eval:ablation`）
-
-在 8 条涵盖活跃事实、静默/过期旧事、删除账本防线、零字面重叠语义改写与冷档长尾的纯合成用例上实测：
-
-| Group | Config | Precision | Recall | F1 | Deletion Leakage |
-| :--- | :--- | ---: | ---: | ---: | ---: |
-| **A** (`baseline`) | Literal/tag matching only (no lifecycle, no deletions) | 33.3% | 50.0% | 40.0% | 66.7% |
-| **B** (`+governance`) | Lifecycle + expiry + river-deletions ledger | 100.0% | 50.0% | 66.7% | 0.0% |
-| **C** (`+semantic`) | B + deterministic local semantic fusion | 75.0% | 75.0% | 75.0% | 0.0% |
-| **D** (`full-river`) | C + rerank + cold archive + deletion ledger | 100.0% | 100.0% | 100.0% | 0.0% |
-
-> `D` 组相比纯字面/标签基线 `A` 组综合 **F1 提升 +60.0pp**，且治理后的 **B/C/D 三组删除泄露率均为 0.0%**。
-
-### 提炼与核验的边界
-
-- 长对话按最多 16,000 个 UTF-16 单元分片，相邻分片通常重叠 256 个单元。分片边界会避开 Emoji 等字符的 UTF-16 代理对。每片的响应全部通过协议检查后才提交本次提炼。某片失败时，下次会从头重跑这一批。
-- 提炼匹配时会忽略空白和常见引号。`source_quote_start` 与 `source_quote_end` 是来源消息原始 `text` 的 UTF-16 偏移，结束位置不包含在内。用 `text.slice(start, end)` 可取回持久化的原文。读取旧记录时可能没有偏移字段。
-- 一条原话须完整落在同一分片的一条来源消息内。跨消息合并、多处分散的证据以及未被模型提取的内容仍可能遗漏。核验确认引用出现在原文中，摘要仍可能误解原意，召回也可能遗漏相关记忆。
-- 接入方应在验证会话授权后传入 `isOwner: true`。主人身份只由调用方授权。
-
-### 环境变量说明
-
-进程从环境变量读取配置。启用可选服务时，请在启动环境中载入所需配置。模板见 [`.env.example`](.env.example)。
+#### 环境变量说明（完整模板见 [`.env.example`](.env.example)）
 
 | 变量名 | 默认值 | 说明 |
 |---|---|---|
-| `RIVER_DATA_DIR` | `./data` | 运行时数据根目录 |
-| `RIVER_ROOT` | `./data/river` | 存放 `river-state.jsonl` 与审计日志的目录 |
+| `RIVER_DATA_DIR` / `RIVER_ROOT` | `./data` / `./data/river` | 运行时数据根目录与河道状态目录 |
 | `RIVER_MODE` | `off` | 总开关：`off` \| `shadow` \| `active` |
-| `RIVER_SEMANTIC` | `off` | 本地向量语义召回开关 |
-| `RIVER_RERANK` | `off` | 云端 Rerank 精排开关 |
-| `RIVER_COLD_ARCHIVE` | `off` | 冷归档回查开关 |
-| `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | *(空)* | 分别使用对应厂商的官方地址。两者都配置时默认选 DeepSeek |
-| `RIVER_LLM_BASE_URL` / `RIVER_LLM_API_KEY` | *(空)* | 通用 Key 须与显式地址成对配置 |
-| `RIVER_LLM_MODEL` | 按地址选择 | DeepSeek 默认 `deepseek-chat`，OpenAI 默认 `gpt-4o-mini`。其他端点可显式配置模型 |
-| `RIVER_RERANK_BASE_URL` / `RIVER_RERANK_API_KEY` | *(空)* | 精排地址与凭证须同组填写，可选填 `RIVER_RERANK_MODEL`。优先使用完整的 `RIVER_RERANK_*` 组，其次用完整的旧 `RERANK_*` 组 |
-| `SILICONFLOW_API_KEY` | *(空)* | 没有完整精排配置组时，使用 SiliconFlow 官方地址与默认模型 `BAAI/bge-reranker-v2-m3` |
-| `RIVER_EMBED_MODEL` | `Xenova/bge-small-zh-v1.5` | 本地 ONNX 嵌入模型（需安装 `@huggingface/transformers`） |
-| `RIVER_RETRIEVAL_DEADLINE_MS` | `1100` | 检索预算（毫秒）。新值为空或无效时检查旧变量 `RIVER_RETRIEVAL_BUDGET_MS` |
-| `RIVER_ASSISTANT_NAME` | `Assistant` | 拼装历史时的助手称呼 |
-| `RIVER_USER_NAME` | `User` | 拼装历史时的用户称呼 |
+| `RIVER_SEMANTIC` / `RIVER_RERANK` / `RIVER_COLD_ARCHIVE` | `off` | 语义召回 / 云端精排 / 冷档案回查开关 |
+| `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | *(空)* | 官方厂商凭证；同时设置时默认选 DeepSeek |
+| `RIVER_LLM_BASE_URL` / `RIVER_LLM_API_KEY` / `RIVER_LLM_MODEL` | *(空)* | 自定义 OpenAI 兼容端点（URL 与 Key 须成对配置） |
+| `RIVER_RERANK_BASE_URL` / `RIVER_RERANK_API_KEY` / `SILICONFLOW_API_KEY` | *(空)* | 云端精排端点组（回退 SiliconFlow `BAAI/bge-reranker-v2-m3`） |
+| `RIVER_EMBED_MODEL` | `Xenova/bge-small-zh-v1.5` | 本地 ONNX 嵌入模型（需可选安装 `@huggingface/transformers`） |
+| `RIVER_RETRIEVAL_DEADLINE_MS` | `1100` | 检索总预算（毫秒），兼容旧变量 `RIVER_RETRIEVAL_BUDGET_MS` |
+| `RIVER_ASSISTANT_NAME` / `RIVER_USER_NAME` | `Assistant` / `User` | 拼装历史记录时的默认称呼 |
+
+</details>
 
 ---
 
@@ -211,24 +230,18 @@ await river.delete({ id: 'trib-tea', reason: '用户要求彻底忘记' });
 
 ## English Overview
 
-**Memory River** is a lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with Node.js ESM and local JSONL state files.
+**Memory River** is a governance-first, lifecycle-aware episodic memory and context-composition engine for conversational AI, built with pure Node.js ESM and local JSONL state files.
 
-- **4-op API & Boundary Governance (v0.3.0)**: `createMemoryRiver()` exposes `write`, `recall`, `update`, and `delete` alongside `forgetMemory`, `quietMemory`, and `restoreMemory`, backed by a tamper-evident SHA-256 hash-chain deletion ledger (`src/river-deletions.mjs`) with 0.0% deletion leakage across hot recall, cold archive, and ingest.
-- Tributaries have `active`, `damped`, or `merged` states. Automatic damping requires an explicit opt-in.
-- **Time Decay & Immune Policy**: Combines relevance, importance, emotional peak, and exponential half-life decay with per-conversation/global `immune` caps.
-- Recent-window anchoring reduces how often the prompt prefix changes.
-- Ingest verifies quotes within their source windows and records UTF-16 offsets into the original message. An extraction error aborts progress for the batch. Models can still miss facts or produce inaccurate summaries.
-
-The demo and offline tests run without installing dependencies.
+- **4-op Public API (`src/index.mjs`)**: `createMemoryRiver()` exposes `write`, `recall`, `update`, and `delete` while re-exporting all `v0.2.2` `river-bridge.mjs` functions for 100% backward compatibility.
+- **3 User Boundary Actions (`src/river-boundaries.mjs`)**: `forgetMemory` (irreversible hash-chain deletion), `quietMemory` (reversible `damped` quiet), and `restoreMemory` (controlled `damped -> active` restore with `DELETED_IN_LEDGER` anti-resurrection guard).
+- **Tamper-Evident Deletion Ledger (`src/river-deletions.mjs`)**: SHA-256 hash-chained JSONL ledger with atomic checkpoints, `+1` crash roll-forward recovery, and cross-process locking—enforcing **0.0% deletion leakage** across recall, cold archive, and daily ingest.
+- **Reproducible Offline Ablation (`npm run eval:ablation`)**: Improves overall F1 from **40.0%** (Group A baseline) to **100.0%** (Group D full-river) across 8 deterministic synthetic queries with 0.0% deletion leakage on all governed groups.
 
 ```bash
-npm run quickstart
-npm test
-npm run eval:ablation
-npm run sanitize-check
+npm run quickstart && npm test && npm run eval:ablation && npm run sanitize-check
 ```
 
-See the [changelog](CHANGELOG.md) for release notes.
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---
 

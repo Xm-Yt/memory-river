@@ -15,6 +15,40 @@ export function isActiveTributary(row, nowMs) {
   return row?.flow_state === 'active' && !row.superseded_by && !isTributaryExpired(row, nowMs);
 }
 
+/**
+ * 临时例外措辞：一次性的破例不是长期变更，绝不能取代长期偏好/事实。
+ * 三条写入路径（write-sync / ingest / judge）共用这一道硬护栏；
+ * 误判的代价只是「这次不取代」（维持旧状态），远小于误杀长期偏好。
+ */
+export const TEMPORARY_EXCEPTION_CUE =
+  /破例|就这一次|仅此一次|只此一次|这一次例外|这次例外|临时例外|例外一次|今天例外/;
+
+export function isTemporaryExceptionText(text) {
+  return TEMPORARY_EXCEPTION_CUE.test(String(text ?? ''));
+}
+
+/**
+ * 取代标记的统一写法（原 write-sync 内联逻辑，抽出供 ingest 复用）：
+ * 旧条目不删除，只标 valid_to + superseded_by，召回层据此拦截。
+ */
+export function buildSupersedeUpdates(rows, replacementId, nowMs) {
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
+    id: row.id,
+    valid_to: nowMs,
+    superseded_by: replacementId,
+    updated_at: nowMs,
+  }));
+}
+
+/**
+ * supersedes 字段双读兼容：新写入统一为 string[]，历史数据里 write-sync
+ * 曾写单个字符串。读取处一律经此归一为去重后的 id 数组。
+ */
+export function normalizeSupersedeIds(value) {
+  const list = Array.isArray(value) ? value : (value ? [value] : []);
+  return [...new Set(list.map((id) => String(id ?? '').trim()).filter(Boolean))];
+}
+
 function immuneLimit(raw, fallback) {
   const n = Number(raw);
   return raw != null && String(raw).trim() && Number.isSafeInteger(n) && n >= 0 ? n : fallback;

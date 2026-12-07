@@ -7,3 +7,4 @@ import './river-bridge-config.test.mjs';
 import './river-deletions.test.mjs';
 import './river-ingest.test.mjs';
 import './river-llm.test.mjs';
+import './river-supersede.test.mjs';

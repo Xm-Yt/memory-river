@@ -293,6 +293,27 @@ export function getRiverColdArchiveConfig({ dataDir = DEFAULT_DATA_DIR, modeFile
   };
 }
 
+/**
+ * 1e. 读取 ingest 自动取代独立开关：'off' | 'shadow' | 'active'（默认 'shadow'）。
+ *     优先级：river-mode.json.supersede > process.env.RIVER_SUPERSEDE > 'shadow'。
+ *     默认 shadow 的原因：extractor 误填 supersedes/fact_key 会误杀无关记忆且
+ *     无相关性护栏（安全复审第 1 项），真实模型误填率未测量前只旁观记录
+ *     would-supersede 审计（supersede-shadow-audit.jsonl），不真正失效旧记忆。
+ */
+export function getRiverSupersedeConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
+  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
+  let supersede = '';
+  if (parsed) {
+    const fileSupersede = String(parsed?.supersede ?? '').trim().toLowerCase();
+    if (VALID_RIVER_MODES.has(fileSupersede)) supersede = fileSupersede;
+  }
+  if (!supersede) {
+    const envSupersede = String(env?.RIVER_SUPERSEDE ?? '').trim().toLowerCase();
+    if (VALID_RIVER_MODES.has(envSupersede)) supersede = envSupersede;
+  }
+  return { supersedeMode: supersede || 'shadow' };
+}
+
 let semanticWarmupStarted = false;
 function maybeWarmupSemanticOnce(semanticMode) {
   if (semanticMode === 'off' || semanticWarmupStarted) return;

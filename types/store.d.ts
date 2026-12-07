@@ -41,6 +41,9 @@ export interface Tributary {
   decay_policy_set_at?: number;
   valid_to?: number | string | null;
   superseded_by?: string | null;
+  /** 新写入统一为数组；历史数据可能是单个字符串，读取时需双读兼容。 */
+  supersedes?: string[];
+  supersede_reason?: string;
   merged_into?: string;
   flow_state: FlowState;
   state_reason: string;
@@ -140,9 +143,19 @@ export interface ApplyTurnDecisionRecallInput {
   id: string;
 }
 
+export interface ApplyTurnDecisionSupersedeInput {
+  id: string;
+  reason?: string;
+  operator?: string;
+  evidence?: string;
+  user_quote?: string;
+  replacementId?: string;
+}
+
 export interface ApplyTurnDecisionsOptions {
   damped?: Array<string | ApplyTurnDecisionDampInput>;
   recalled?: Array<string | ApplyTurnDecisionRecallInput>;
+  superseded?: Array<string | ApplyTurnDecisionSupersedeInput>;
   nowMs?: number;
   turnKey?: string;
   conversation?: string;
@@ -153,6 +166,7 @@ export interface ApplyTurnDecisionsResult {
   idempotentSkipped: boolean;
   damped: Tributary[];
   recalled: Tributary[];
+  superseded: Tributary[];
 }
 
 export interface RiverStore {

@@ -11,16 +11,17 @@
  *   4. 按会话和日期复核配额、去重和处理进度。提交后按需刷新向量。
  */
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { writeAtomicText } from './lib/atomic-text.mjs';
 
 import { createRiverStore, enqueueWrite } from './river-store.mjs';
 import { isTributaryExpired } from './river-recall.mjs';
-import { resolveProductionRiverRoot } from './river-bridge.mjs';
+import { getRiverSupersedeConfig, resolveProductionRiverRoot } from './river-bridge.mjs';
 import { refreshRiverVectorCache } from './river-semantic.mjs';
 import { resolveRiverLlmConfig } from './river-judge-llm.mjs';
 import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
+import { buildSupersedeUpdates, isTemporaryExceptionText, normalizeRiverFactKey, normalizeSupersedeIds } from './river-policy.mjs';
 
 const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
 const MAX_TRANSCRIPT_CHARS = 16000;
@@ -202,7 +203,7 @@ const EXTRACT_SYSTEM_PROMPT = [
   '',
   '【宁缺毋滥原则】',
   '1. 普通寒暄、日常闲聊、纯技术排错/写代码过程、一时琐事，一律不要建支流！如果当天没有真正值得铭记的新事件、新约定、强烈情绪瞬间或关系进展，请直接返回 `{"tributaries": []}`。',
-  '2. 严禁重复已有支流：参考【已有支流清单】，如果某件事已经在已有支流里（哪怕今天又顺嘴提了一句），绝对不要新建重复支流。',
+  '2. 严禁重复已有支流：参考【已有支流清单】，如果某件事已经在已有支流里（哪怕今天又顺嘴提了一句），绝对不要新建重复支流。例外：已有事实被明确改变或纠正时，要新建新版支流，并在 supersedes 里填旧支流 id，让旧版失效。',
   '3. 当前片段最多输出 3 条。',
   '',
   '【输出协议硬约束】',
@@ -214,12 +215,14 @@ const EXTRACT_SYSTEM_PROMPT = [
   '      "summary": "一句完整、客观、带日期或脉络的中文摘要（20~120字），写清楚发生了什么、谁说了什么、结果如何",',
   '      "quote": "逐字摘自【当天对话片段】中某一条发言的连续原话片段（10~80字，一字不差，绝不改写拼接）",',
   '      "emotion_peak": 0.78,',
-  '      "importance": 4',
+  '      "importance": 4,',
+  '      "supersedes": []',
   '    }',
   '  ]',
   '}',
   '',
   '【字段标准】',
+  '- `supersedes`：可选，默认省略或空数组。仅当这条新记忆是已有支流的长期变更或纠错（偏好改了、事实说错了、约定改期作废旧版）时，填被取代的已有支流 id（只能从【已有支流清单】里选）；被填的旧支流会被标记失效、不再召回。临时例外（「今天破例」「就这一次」）绝不能填 supersedes——一次破例不取代长期偏好。拿不准就不要填。',
   '- `emotion_peak`：0.45 ~ 1.0，衡量这一刻的情绪张力（0.5 温和触动，0.75 明显开心/委屈/认真，0.9+ 强烈心动/争执/深刻约定）。',
   '- `importance`：3 ~ 5 的整数（3 值得留档的小约定/趣事，4 重要经历或态度表白，5 里程碑级关系节点）。低于 3 的不要输出。',
   '- `quote` 必须一字不差摘自原文，用于事后本地核验；编造或改写会导致该条被直接丢弃。',
@@ -233,6 +236,10 @@ function validateTributaries(candidates) {
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
         || typeof candidate.summary !== 'string' || typeof candidate.quote !== 'string'
         || !Array.isArray(candidate.tags) || !candidate.tags.every((tag) => typeof tag === 'string')
+        || (candidate.supersedes !== undefined
+          && (!Array.isArray(candidate.supersedes)
+            || !candidate.supersedes.every((id) => typeof id === 'string')))
+        || (candidate.fact_key !== undefined && typeof candidate.fact_key !== 'string')
         || !Number.isInteger(candidate.importance) || !Number.isFinite(candidate.emotion_peak)) {
       throw new Error('Invalid River extraction schema: malformed tributary');
     }
@@ -337,11 +344,22 @@ export async function ingestRiverDay({
   turnKey = '',
   deletionIndex = null,
   deletionRoot,
+  supersedeMode,
+  env = process.env,
+  modeFile,
 } = {}) {
   conversation = String(conversation ?? '').trim();
   date = String(date ?? '').trim();
   if (!conversation || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     throw new Error('ingestRiverDay requires a conversation and YYYY-MM-DD date');
+  }
+  // ingest 自动取代三档：显式参数 > river-mode.json.supersede >
+  // RIVER_SUPERSEDE > 默认 shadow（误填误杀风险未测量前只旁观审计）。
+  const resolvedSupersedeMode = supersedeMode === undefined
+    ? getRiverSupersedeConfig({ dataDir, modeFile, env }).supersedeMode
+    : String(supersedeMode).trim().toLowerCase();
+  if (!['off', 'shadow', 'active'].includes(resolvedSupersedeMode)) {
+    throw new RangeError("supersedeMode must be 'off', 'shadow' or 'active'");
   }
   const dayLimit = Number(maxPerDay);
   if (!Number.isSafeInteger(dayLimit) || dayLimit < 0) throw new RangeError('maxPerDay must be a non-negative integer');
@@ -396,18 +414,25 @@ export async function ingestRiverDay({
     if (isUpToDate(await readProgress(), messages, minNewMessages, force, receiptKey)) return null;
     const latestDeletionIndex = deletionIndex ?? await loadDeletionIndex({ root: deletionRoot ?? rRoot, readOnly: true });
     const prefix = 'trib-' + date.replaceAll('-', '') + '-';
-    const { rows, result: rejected } = await store.writeTributaries((latest) => {
+    const { result: planResult } = await store.writeTributaries((latest) => {
       const conversationRows = latest.filter((row) => row.conversation === conversation);
       const existingIds = new Set(latest.map((row) => row.id));
       if (receiptKey && latest.some((row) => row.conversation === conversation && row.ingest_date === date &&
-        row.ingest_turn_key === receiptKey)) return { result: [] };
+        row.ingest_turn_key === receiptKey)) {
+        return { result: { rejected: [], addedIds: [], supersededIds: [], supersedeBlockedIds: [], shadowSupersededIds: [], supersedeAuditRows: [] } };
+      }
       const count = latest.filter((row) => countsTowardDailyQuota(row, conversation, date, prefix)).length;
       const remaining = Math.max(0, dayLimit - count);
       const entries = [];
       const rejected = [];
+      const addedIdsInPlan = [];
+      const supersededIds = [];
+      const supersedeBlockedIds = [];
+      const shadowSupersededIds = [];
+      const supersedeAuditRows = [];
 
       for (const { candidate: cand, quote, normalizedQuote, anchors } of candidates) {
-        if (entries.length >= remaining) break;
+        if (addedIdsInPlan.length >= remaining) break;
         const summary = cand.summary.trim().slice(0, 260);
         const tags = cand.tags.map((tag) => tag.trim()).filter(Boolean).slice(0, 6);
         const { importance, emotion_peak: emotionPeak } = cand;
@@ -422,6 +447,41 @@ export async function ingestRiverDay({
         if (!anchors.length) { rejected.push({ reason: 'quote_not_found', summary, quote }); continue; }
         const { message: matchedMsg, start, end } = anchors[0];
 
+        // 取代目标：extractor 在 supersedes 里指明的已有支流 id，或与候选
+        // fact_key 相同的现行支流。只认本会话当前有效条目；指错/已失效的
+        // id 静默忽略（不因此丢弃候选本身）。临时例外措辞触发硬护栏：
+        // 照常记新条目，但不取代任何旧条目。
+        // off 档完全不处理取代（supersedes 与 fact_key 两条通道都关）；
+        // shadow 档照常计算目标但只写审计、不失效旧条目；
+        // active 档才真正标记。临时例外在任何档位都不取代。
+        const requestedSupersedeIds = new Set(normalizeSupersedeIds(cand.supersedes));
+        const candidateFactKey = cand.fact_key ? normalizeRiverFactKey(cand.fact_key) : '';
+        const supersedeTargetRows = resolvedSupersedeMode === 'off' ? [] : conversationRows
+          .filter((row) => isCurrentTributary(row, conversation, nowMs))
+          .map((row) => ({
+            row,
+            via: [
+              ...(requestedSupersedeIds.has(row.id) ? ['supersedes'] : []),
+              ...(candidateFactKey && row.fact_key !== undefined
+                && normalizeRiverFactKey(row.fact_key) === candidateFactKey ? ['fact_key'] : []),
+            ],
+          }))
+          .filter((target) => target.via.length > 0);
+        const supersedeTargets = supersedeTargetRows.map((target) => target.row);
+        const temporaryException = isTemporaryExceptionText(quote) || isTemporaryExceptionText(summary);
+        const effectiveSupersedeTargets = (temporaryException || resolvedSupersedeMode !== 'active')
+          ? [] : supersedeTargets;
+        if (temporaryException) {
+          for (const row of supersedeTargets) {
+            if (!supersedeBlockedIds.includes(row.id)) supersedeBlockedIds.push(row.id);
+          }
+        }
+        // 去重豁免跟随「本候选意图取代的目标」：shadow 下新版也要能写入，
+        // 否则审计永远等不到样本；off 与临时例外不豁免。
+        const supersedeTargetIds = new Set(
+          (temporaryException ? [] : supersedeTargets).map((row) => row.id),
+        );
+
         let duplicateReason = '';
         for (const row of conversationRows) {
           const storedQuote = normalizeForQuoteMatch(row.quote);
@@ -434,7 +494,9 @@ export async function ingestRiverDay({
           // A stored quote that cannot be located does not establish disjoint evidence.
           const clearlyDisjoint = storedQuote && sameSources.length > 0
             && sameSources.every((message) => message.normalizedText.includes(storedQuote));
-          if (!clearlyDisjoint && jaccardBigrams(row.summary, summary) >= 0.55) {
+          // 被本候选明确取代的旧版与新版摘要必然相似，不按重复处理。
+          if (!supersedeTargetIds.has(row.id)
+            && !clearlyDisjoint && jaccardBigrams(row.summary, summary) >= 0.55) {
             duplicateReason = 'duplicate_summary';
           }
         }
@@ -483,6 +545,9 @@ export async function ingestRiverDay({
           recall_count: 0,
         };
         if (entry.fact_key === undefined) delete entry.fact_key;
+        if (effectiveSupersedeTargets.length) {
+          entry.supersedes = effectiveSupersedeTargets.map((row) => row.id);
+        }
 
         if (isTributaryDeleted(latestDeletionIndex, entry, { conversation })
           || isMessageDeleted(latestDeletionIndex, { conversation, messageId: matchedMsg.id, sourceKey: matchedMsg.key })) {
@@ -493,11 +558,51 @@ export async function ingestRiverDay({
         existingIds.add(id);
         conversationRows.push(entry);
         entries.push(entry);
+        addedIdsInPlan.push(id);
+        if (resolvedSupersedeMode === 'shadow' && supersedeTargetRows.length) {
+          supersedeAuditRows.push({
+            at: new Date(nowMs).toISOString(),
+            nowMs,
+            conversation,
+            date,
+            mode: 'shadow',
+            candidateId: id,
+            targets: supersedeTargetRows.map((target) => ({ id: target.row.id, via: target.via })),
+            blockedByTemporaryException: temporaryException,
+          });
+          if (!temporaryException) {
+            for (const row of supersedeTargets) {
+              if (!shadowSupersededIds.includes(row.id)) shadowSupersededIds.push(row.id);
+            }
+          }
+        }
+        // 复用 write-sync 的取代标记写法，与新条目同批原子落盘。
+        for (const update of buildSupersedeUpdates(effectiveSupersedeTargets, id, nowMs)) {
+          entries.push(update);
+          const target = conversationRows.find((row) => row.id === update.id);
+          if (target) Object.assign(target, update);
+          if (!supersededIds.includes(update.id)) supersededIds.push(update.id);
+        }
       }
 
-      return { entries, result: rejected };
+      return { entries, result: { rejected, addedIds: addedIdsInPlan, supersededIds, supersedeBlockedIds, shadowSupersededIds, supersedeAuditRows } };
     }, { nowMs });
-    const addedIds = rows.map((row) => row.id);
+    const addedIds = planResult.addedIds;
+
+    // shadow 审计在提交成功后落盘；写审计失败不回滚已提交的记忆，
+    // 错误随返回值上报，避免静默丢样本。
+    let supersedeAuditError = null;
+    if (planResult.supersedeAuditRows?.length) {
+      try {
+        await appendFile(
+          join(rRoot, 'supersede-shadow-audit.jsonl'),
+          planResult.supersedeAuditRows.map((row) => JSON.stringify(row)).join('\n') + '\n',
+          'utf8',
+        );
+      } catch (error) {
+        supersedeAuditError = String(error?.message ?? error);
+      }
+    }
 
     // 按根合并各会话/日期进度。热账先提交，失败重跑仍按已写入的支流复核配额。
     await enqueueWrite(ingestStatePath, async () => {
@@ -505,10 +610,17 @@ export async function ingestRiverDay({
       state[stateKey] = mergeProgress(state[stateKey], messages, { conversation, date, nowMs, addedIds, turnKey: receiptKey });
       await writeAtomicText(ingestStatePath, JSON.stringify(state, null, 2) + '\n');
     });
-    return { addedIds, rejected };
+    return {
+      addedIds,
+      rejected: planResult.rejected,
+      supersededIds: planResult.supersededIds,
+      supersedeBlockedIds: planResult.supersedeBlockedIds,
+      shadowSupersededIds: planResult.shadowSupersededIds,
+      supersedeAuditError,
+    };
   });
   if (!commit) return upToDate;
-  const { addedIds, rejected } = commit;
+  const { addedIds, rejected, supersededIds, supersedeBlockedIds, shadowSupersededIds, supersedeAuditError } = commit;
 
   let vectorRefresh = null;
   if (addedIds.length > 0 && refreshVectors) {
@@ -526,6 +638,11 @@ export async function ingestRiverDay({
     count: messages.length,
     added: addedIds.length,
     ids: addedIds,
+    supersededIds,
+    supersedeBlockedIds,
+    shadowSupersededIds,
+    supersedeMode: resolvedSupersedeMode,
+    ...(supersedeAuditError ? { supersedeAuditError } : {}),
     rejected,
     vectorRefresh,
   };

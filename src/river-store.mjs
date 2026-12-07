@@ -666,7 +666,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
    *    在单次 enqueueWrite 事务内完成全量内存校验，全部通过后再一次性原子写盘。
    *    支持 turnKey 幂等防重。
    */
-  async function applyTurnDecisions({ damped = [], recalled = [], nowMs = Date.now(), turnKey = '', conversation } = {}) {
+  async function applyTurnDecisions({ damped = [], recalled = [], superseded = [], nowMs = Date.now(), turnKey = '', conversation } = {}) {
     const cleanTurnKey = String(turnKey ?? '').trim();
     const inScope = (row) => conversation === undefined || row?.conversation === conversation;
     const filePath = statePath();
@@ -681,7 +681,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
             inScope(item) && (item.last_turn_key === cleanTurnKey ||
             (Array.isArray(item.applied_turn_keys) && item.applied_turn_keys.includes(cleanTurnKey)))
           ) {
-            return { ok: true, idempotentSkipped: true, damped: [], recalled: [] };
+            return { ok: true, idempotentSkipped: true, damped: [], recalled: [], superseded: [] };
           }
         }
       }
@@ -704,12 +704,31 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
         });
       }
 
+      const normSuperseded = [];
+      const supersededIdSet = new Set();
+      for (const s of Array.isArray(superseded) ? superseded : []) {
+        const id = String(typeof s === 'string' ? s : s?.id ?? '').trim();
+        if (!id || supersededIdSet.has(id) || dampedIdSet.has(id)) continue;
+        if (!map.has(id)) {
+          throw new Error(`applyTurnDecisions: 取代目标支流不存在 (${id})，整轮事务已回滚`);
+        }
+        if (!inScope(map.get(id))) throw new Error('applyTurnDecisions: 取代目标跨会话');
+        supersededIdSet.add(id);
+        normSuperseded.push({
+          id,
+          reason: String((typeof s === 'object' ? s?.reason : '') ?? '已被新事实取代'),
+          operator: String((typeof s === 'object' ? s?.operator : '') ?? 'judge'),
+          evidence: String((typeof s === 'object' ? s?.evidence || s?.user_quote : '') ?? ''),
+          replacementId: String((typeof s === 'object' ? s?.replacementId : '') ?? '').trim(),
+        });
+      }
+
       const normRecalled = [];
       const recalledIdSet = new Set();
       for (const r of Array.isArray(recalled) ? recalled : []) {
         const id = String(typeof r === 'string' ? r : r?.id ?? '').trim();
-        // 严格顺序：同一轮已被截流的支流绝不再唤醒
-        if (!id || dampedIdSet.has(id) || recalledIdSet.has(id)) continue;
+        // 严格顺序：同一轮已被截流/取代的支流绝不再唤醒
+        if (!id || dampedIdSet.has(id) || supersededIdSet.has(id) || recalledIdSet.has(id)) continue;
         if (!map.has(id)) {
           throw new Error(`applyTurnDecisions: 唤醒目标支流不存在 (${id})，整轮事务已回滚`);
         }
@@ -720,6 +739,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
 
       const dampedOut = [];
       const recalledOut = [];
+      const supersededOut = [];
       let mutated = false;
 
       // 阶段 1：内存应用所有截流
@@ -746,6 +766,23 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
         mutated = true;
       }
 
+      // 阶段 1.5：内存应用取代标记（旧版失效，不删除；与 write-sync 同一写法。
+      // judge 路径尚无新条目 id 时，superseded_by 记判定来源以便审计。）
+      for (const s of normSuperseded) {
+        const prev = map.get(s.id);
+        if (!isActiveTributary(prev, nowMs)) continue;
+        const next = {
+          ...prev,
+          valid_to: nowMs,
+          superseded_by: s.replacementId || (cleanTurnKey ? `judge:${cleanTurnKey}` : 'judge'),
+          supersede_reason: s.reason,
+          updated_at: nowMs,
+        };
+        map.set(s.id, next);
+        supersededOut.push(next);
+        mutated = true;
+      }
+
       // 阶段 2：内存应用所有有效唤醒（仅限 active 状态）
       for (const r of normRecalled) {
         const prev = map.get(r.id);
@@ -762,7 +799,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
         mutated = true;
       }
 
-      const receiptId = normDamped[0]?.id ?? normRecalled[0]?.id;
+      const receiptId = normDamped[0]?.id ?? normSuperseded[0]?.id ?? normRecalled[0]?.id;
       if (cleanTurnKey && receiptId) {
         const row = map.get(receiptId);
         const keys = new Set(Array.isArray(row.applied_turn_keys) ? row.applied_turn_keys : []);
@@ -779,6 +816,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
         idempotentSkipped: false,
         damped: dampedOut,
         recalled: recalledOut,
+        superseded: supersededOut,
       };
     });
   }

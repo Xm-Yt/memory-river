@@ -29,6 +29,7 @@ export interface RiverModeFileData {
   rerankPreCos?: number;
   rerankTopK?: number;
   coldArchive?: RiverMode | string;
+  supersede?: RiverMode | string;
   coldPreCos?: number;
   coldTopK?: number;
   coldRerankThreshold?: number;
@@ -55,6 +56,10 @@ export interface RiverSemanticConfig {
   tCosMid?: number;
   marginMin?: number;
   tFinal?: number;
+}
+
+export interface RiverSupersedeConfig {
+  supersedeMode: RiverMode;
 }
 
 export interface RiverRerankConfig {
@@ -242,6 +247,10 @@ export declare function getRiverMode(options?: RiverModeLookupOptions): RiverMod
 export declare function getRiverSemanticConfig(
   options?: RiverModeLookupOptions,
 ): RiverSemanticConfig;
+
+export declare function getRiverSupersedeConfig(
+  options?: RiverModeLookupOptions,
+): RiverSupersedeConfig;
 
 export declare function getRiverRerankConfig(
   options?: RiverModeLookupOptions,

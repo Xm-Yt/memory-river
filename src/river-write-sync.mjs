@@ -13,7 +13,7 @@ function applyMemoryWrite(existingText, line, plan) {
   rows[plan.index] = line;
   return rows.join('\n');
 }
-import { isActiveTributary, isTributaryExpired, normalizeRiverFactKey, resolveImmuneLimits } from './river-policy.mjs';
+import { buildSupersedeUpdates, isActiveTributary, isTemporaryExceptionText, isTributaryExpired, normalizeRiverFactKey, normalizeSupersedeIds, resolveImmuneLimits } from './river-policy.mjs';
 
 import { createRiverStore, enqueueWrite, resolveRiverRoot } from './river-store.mjs';
 import { getRiverMode, resolveProductionRiverRoot } from './river-bridge.mjs';
@@ -208,12 +208,12 @@ export async function syncWriteMemoryToRiver({
       return { result: { conflict: 'fact_is_damped' } };
     }
     const replacementId = duplicate ? previous.id : id;
-    const replaced = (duplicate ? current.slice(1) : damped ? [damped] : current).map((row) => ({
-      id: row.id,
-      valid_to: nowMs,
-      superseded_by: replacementId,
-      updated_at: nowMs,
-    }));
+    // 临时例外（「今天破例加一次糖」）只是一次性事件：照常记一条，
+    // 但绝不取代同 subject 的长期偏好，也不重开已截流的旧事实。
+    const temporaryException = !duplicate && isTemporaryExceptionText(body);
+    const replaced = temporaryException
+      ? []
+      : buildSupersedeUpdates(duplicate ? current.slice(1) : damped ? [damped] : current, replacementId, nowMs);
     const policyFields = setBy
       ? { decay_policy: policy, decay_policy_set_by: setBy, decay_policy_set_at: nowMs }
       : {};
@@ -244,8 +244,8 @@ export async function syncWriteMemoryToRiver({
       occurred_date: new Date(nowMs).toISOString(),
       valid_from: nowMs,
       updated_at: nowMs,
-      ...(previous || damped ? { supersedes: (previous ?? damped).id } : {}),
-      ...(damped ? { reopens: damped.id } : {}),
+      ...(replaced.length ? { supersedes: replaced.map((update) => update.id) } : {}),
+      ...(!temporaryException && damped ? { reopens: damped.id } : {}),
       emotion_peak: 0.72,
       importance: 4,
       flow_state: 'active',
@@ -253,7 +253,7 @@ export async function syncWriteMemoryToRiver({
       state_reason: 'write_memory_sync',
       ...policyFields,
     };
-    return { entries: [entry, ...replaced], result: { saved: entry, duplicate: false } };
+    return { entries: [entry, ...replaced], result: { saved: entry, duplicate: false, temporaryException } };
   }, { nowMs });
 
   if (result.conflict) {
@@ -267,7 +267,8 @@ export async function syncWriteMemoryToRiver({
     id: saved.id,
     tags: saved.tags,
     decay_policy: saved.decay_policy,
-    ...(saved.supersedes ? { supersedes: saved.supersedes } : {}),
+    ...(normalizeSupersedeIds(saved.supersedes).length ? { supersedes: normalizeSupersedeIds(saved.supersedes) } : {}),
+    ...(result.temporaryException ? { temporaryException: true } : {}),
     ...(result.duplicate ? { duplicate: true, reason: 'text_duplicate', matchedId: saved.id } : {}),
     ...(result.decayUpgraded ? { decayUpgraded: true } : {}),
   };

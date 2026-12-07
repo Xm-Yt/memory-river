@@ -15,6 +15,7 @@
  *      - dryRun: true 时仅返回 wouldDamp / wouldRecall / rejected / promoteCandidates，零磁盘写入。
  */
 import { createRiverStore } from './river-store.mjs';
+import { isTemporaryExceptionText } from './river-policy.mjs';
 
 const USER_DAMP_CUE =
   /有完没完|老是提|总提|别提了|别再提|别提|翻篇|早解决了|都解决了|已经解决了|过去的事|别翻旧账|算了不提/;
@@ -116,7 +117,9 @@ export function buildJudgePrompt({ userText = '', assistantText = '', eligibleIt
     '{',
     '  "recalled": [{"id": "被助手实质引用或延续讨论的支流id", "assistant_quote": "助手回复中的逐字原句片段", "confidence": 0.9}],',
     '  "damped": [{"id": "达成翻篇/截流共识不再提及的支流id", "reason": "截流原因", "user_quote": "用户发言中的逐字原句片段", "assistant_quote": "助手回复中的逐字原句片段", "bilateral_consensus": true, "confidence": 0.95}],',
+    '  "superseded": [{"id": "已被本轮新说法长期取代/纠正的支流id（如偏好改变、事实纠错）", "reason": "取代原因", "user_quote": "用户发言中的逐字原句片段", "assistant_quote": "助手回复中的逐字原句片段", "confidence": 0.95}],',
     '  "notes": "简短说明"',
+    '注意：临时例外（「今天破例」「就这一次」）不是取代，不要放入 superseded；翻篇别提属于 damped，不要与 superseded 混淆。',
     '}',
     '',
     `【用户发言】：${String(userText ?? '')}`,
@@ -158,8 +161,9 @@ export function parseJudgeOutput(raw) {
 
   const hasRecalled = Array.isArray(obj.recalled) || Array.isArray(obj.recalled_ids);
   const hasDamped = Array.isArray(obj.damped);
-  if (!hasRecalled && !hasDamped) {
-    throw new Error('llmJudge JSON 缺少 recalled/recalled_ids 或 damped 数组字段');
+  const hasSuperseded = Array.isArray(obj.superseded);
+  if (!hasRecalled && !hasDamped && !hasSuperseded) {
+    throw new Error('llmJudge JSON 缺少 recalled/recalled_ids、damped 或 superseded 数组字段');
   }
 
   const rawRecalledList = [
@@ -196,8 +200,18 @@ export function parseJudgeOutput(raw) {
       confidence: d.confidence,
     }));
 
+  const superseded = (hasSuperseded ? obj.superseded : [])
+    .filter((s) => s && typeof s === 'object' && String(s.id ?? '').trim())
+    .map((s) => ({
+      id: String(s.id).trim(),
+      reason: String(s.reason ?? '已被新事实取代').trim(),
+      user_quote: String(s.user_quote ?? '').trim(),
+      assistant_quote: String(s.assistant_quote ?? '').trim(),
+      confidence: s.confidence,
+    }));
+
   const notes = obj.notes !== undefined ? String(obj.notes ?? '') : '';
-  return { recalled, damped, notes };
+  return { recalled, damped, superseded, notes };
 }
 
 /**
@@ -302,7 +316,7 @@ export async function defaultFallbackJudge({ userText = '', assistantText = '', 
     }
   }
 
-  return { recalled, damped, notes: 'fallback-clause-verified' };
+  return { recalled, damped, superseded: [], notes: 'fallback-clause-verified' };
 }
 
 /**
@@ -314,6 +328,7 @@ export function verifyDecisionsLocally(decision, {
   eligibleIds = new Set(),
   eligibleItems,
   includeDampSuggestions = true,
+  includeSupersedeSuggestions = true,
 } = {}) {
   const uText = String(userText ?? '');
   const aText = String(assistantText ?? '');
@@ -321,6 +336,8 @@ export function verifyDecisionsLocally(decision, {
 
   const verifiedDamped = [];
   const verifiedDampedIds = new Set();
+  const verifiedSuperseded = [];
+  const verifiedSupersededIds = new Set();
   const verifiedRecalled = [];
   const verifiedRecalledIds = new Set();
   const rejected = [];
@@ -361,13 +378,50 @@ export function verifyDecisionsLocally(decision, {
     }
   }
 
+  // 1.5 核验取代建议（证据标准同截流：双方逐字原话 + 置信度门槛；
+  // 临时例外措辞直接拦截，一次破例不取代长期偏好）
+  for (const s of decision.superseded ?? []) {
+    if (!eligibleIds.has(s.id)) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'id_not_in_eligible_candidates', raw: s });
+      continue;
+    }
+    if (verifiedDampedIds.has(s.id)) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'already_damped_in_same_turn', raw: s });
+      continue;
+    }
+    if (!Number.isFinite(s.confidence) || s.confidence < 0.7) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'confidence_below_0.7', raw: s });
+      continue;
+    }
+    if (!s.user_quote || s.user_quote.length < 2 || !uText.includes(s.user_quote)) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'missing_or_fabricated_user_quote', raw: s });
+      continue;
+    }
+    if (!s.assistant_quote || s.assistant_quote.length < 2 || !aText.includes(s.assistant_quote)) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'missing_or_fabricated_assistant_quote', raw: s });
+      continue;
+    }
+    if (isTemporaryExceptionText(s.user_quote) || isTemporaryExceptionText(uText)) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'temporary_exception_not_supersede', raw: s });
+      continue;
+    }
+    if (!includeSupersedeSuggestions) {
+      rejected.push({ action: 'supersede', id: s.id, reason: 'auto_supersede_disabled', raw: s });
+      continue;
+    }
+    if (!verifiedSupersededIds.has(s.id)) {
+      verifiedSupersededIds.add(s.id);
+      verifiedSuperseded.push(s);
+    }
+  }
+
   // 2. 核验有效唤醒建议
   for (const r of decision.recalled ?? []) {
     if (!eligibleIds.has(r.id)) {
       rejected.push({ action: 'recall', id: r.id, reason: 'id_not_in_eligible_candidates', raw: r });
       continue;
     }
-    if (verifiedDampedIds.has(r.id)) {
+    if (verifiedDampedIds.has(r.id) || verifiedSupersededIds.has(r.id)) {
       rejected.push({ action: 'recall', id: r.id, reason: 'already_damped_in_same_turn', raw: r });
       continue;
     }
@@ -404,7 +458,7 @@ export function verifyDecisionsLocally(decision, {
     }
   }
 
-  return { verifiedDamped, verifiedRecalled, rejected };
+  return { verifiedDamped, verifiedRecalled, verifiedSuperseded, rejected };
 }
 
 async function invokeJudge(judgeFn, payload) {
@@ -429,6 +483,7 @@ export async function judgeRiverTurn({
   llmJudge = defaultFallbackJudge,
   dryRun = false,
   allowAutoDamp = false,
+  allowAutoSupersede = false,
   turnKey = '',
 } = {}) {
   const eligibleItems = (Array.isArray(recalledItems) ? recalledItems : []).filter(
@@ -442,8 +497,10 @@ export async function judgeRiverTurn({
       degraded: false,
       damped: [],
       recalled: [],
+      superseded: [],
       wouldDamp: [],
       wouldRecall: [],
+      wouldSupersede: [],
       rejected: [],
       promoteCandidates: [],
       notes: '无符合有效唤醒资格的候选支流',
@@ -479,20 +536,23 @@ export async function judgeRiverTurn({
       error: String(err?.message ?? err),
       damped: [],
       recalled: [],
+      superseded: [],
       wouldDamp: [],
       wouldRecall: [],
+      wouldSupersede: [],
       rejected: [],
       promoteCandidates: [],
       notes: '',
     };
   }
 
-  const { verifiedDamped, verifiedRecalled, rejected } = verifyDecisionsLocally(decision, {
+  const { verifiedDamped, verifiedRecalled, verifiedSuperseded, rejected } = verifyDecisionsLocally(decision, {
     userText,
     assistantText,
     eligibleIds,
     eligibleItems,
     includeDampSuggestions: Boolean(dryRun) || allowAutoDamp === true,
+    includeSupersedeSuggestions: Boolean(dryRun) || allowAutoSupersede === true,
   });
 
   // 只读审计模式（dryRun: true）：不写磁盘，仅模拟计算 wouldDamp / wouldRecall / promoteCandidates
@@ -503,6 +563,17 @@ export async function judgeRiverTurn({
         ...prev,
         flow_state: 'damped',
         state_reason: d.reason,
+        updated_at: nowMs,
+      };
+    });
+
+    const wouldSupersede = verifiedSuperseded.map((s) => {
+      const prev = eligibleMap.get(s.id) ?? { id: s.id };
+      return {
+        ...prev,
+        valid_to: nowMs,
+        superseded_by: turnKey ? `judge:${turnKey}` : 'judge',
+        supersede_reason: s.reason,
         updated_at: nowMs,
       };
     });
@@ -533,8 +604,10 @@ export async function judgeRiverTurn({
       degraded: false,
       damped: [],
       recalled: [],
+      superseded: [],
       wouldDamp,
       wouldRecall,
+      wouldSupersede,
       rejected,
       promoteCandidates,
       notes: decision.notes,
@@ -546,6 +619,7 @@ export async function judgeRiverTurn({
     const batchRes = await store.applyTurnDecisions({
       damped: verifiedDamped,
       recalled: verifiedRecalled,
+      superseded: verifiedSuperseded,
       nowMs,
       turnKey,
       conversation,
@@ -569,8 +643,10 @@ export async function judgeRiverTurn({
       degraded: false,
       damped: batchRes.damped,
       recalled: batchRes.recalled,
+      superseded: batchRes.superseded,
       wouldDamp: batchRes.damped,
       wouldRecall: batchRes.recalled,
+      wouldSupersede: batchRes.superseded,
       rejected,
       promoteCandidates,
       notes: decision.notes,
@@ -583,8 +659,10 @@ export async function judgeRiverTurn({
       error: String(err?.message ?? err),
       damped: [],
       recalled: [],
+      superseded: [],
       wouldDamp: [],
       wouldRecall: [],
+      wouldSupersede: [],
       rejected,
       promoteCandidates: [],
       notes: decision.notes,

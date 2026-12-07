@@ -218,6 +218,7 @@ memory-river/
 | `RIVER_DATA_DIR` / `RIVER_ROOT` | `./data` / `./data/river` | 运行时数据根目录与河道状态目录 |
 | `RIVER_MODE` | `off` | 总开关：`off` \| `shadow` \| `active` |
 | `RIVER_SEMANTIC` | `shadow` | 本地向量语义召回开关（默认 shadow 旁观，审计日志 semantic-shadow-audit.jsonl） |
+| `RIVER_SUPERSEDE` | `shadow` | ingest 自动取代开关（默认 shadow 旁观，审计日志 supersede-shadow-audit.jsonl；active 才真正失效旧记忆） |
 | `RIVER_RERANK` / `RIVER_COLD_ARCHIVE` | `off` | 云端精排 / 冷档案回查开关 |
 | `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` | *(空)* | 官方厂商凭证；同时设置时默认选 DeepSeek |
 | `RIVER_LLM_BASE_URL` / `RIVER_LLM_API_KEY` / `RIVER_LLM_MODEL` | *(空)* | 自定义 OpenAI 兼容端点（URL 与 Key 须成对配置） |

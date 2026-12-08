@@ -1,6 +1,6 @@
 {
   "name": "memory-river",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Memory River (记忆长河) — A lightweight, lifecycle-aware episodic memory and context-composition engine for conversational AI.",
   "type": "module",
   "main": "./src/index.mjs",

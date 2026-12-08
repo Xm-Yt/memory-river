@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- **Semantic recall defaults to shadow (P-01)**: semantic recall now observes and writes `semantic-shadow-audit.jsonl` without changing recall results; missing vector cache degrades silently to rule-only recall and is recorded in the audit log.
+- **Supersede marking (shadow-default ingest)**: ingest/judge can mark new memories as superseding older ones; ingest defaults to shadow, judge auto-supersede defaults to off; shadow audit lines carry IDs/channel/flags only, with no summaries or quotes; ingest receipt `supersedes` is now an array contract.
+
 ## 0.3.0
 
 - **Tamper-evident deletion ledger (`src/river-deletions.mjs`, `./deletions`)**:

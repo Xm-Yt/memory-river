@@ -1,10 +1,12 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createMemoryRiver } from '../src/index.mjs';
 import { appendDeletion } from '../src/river-deletions.mjs';
+import { ingestRiverDay } from '../src/river-ingest.mjs';
 import {
   DEFAULT_MIN_TAGLESS_TEXT_SCORE,
   DEFAULT_MIN_TRIGGER,
@@ -13,64 +15,59 @@ import {
 } from '../src/river-recall.mjs';
 import { buildTributaryEmbeddingText, refreshRiverVectorCache } from '../src/river-semantic.mjs';
 
-const DEFAULT_FIXTURE_URL = new URL('./fixtures/ablation-cases.json', import.meta.url);
+const DEFAULT_FIXTURE = 'scripts/fixtures/ablation-cases.json';
+const DEFAULT_FIXTURE_URL = new URL('../' + DEFAULT_FIXTURE, import.meta.url);
 const DAY_MS = 86_400_000;
-
-function round4(value) {
-  return Number(Number(value).toFixed(4));
-}
+const GROUPS = {
+  A: { label: 'baseline', description: 'Literal/tag matching on raw hot rows' },
+  B: { label: '+governance', description: 'A + lifecycle, supersession and deletion ledger' },
+  C: { label: '+semantic', description: 'B + semantic fusion' },
+  D: { label: 'full-river', description: 'C + rerank and cold archive' },
+};
 
 function pct(value) {
   return `${(value * 100).toFixed(1)}%`;
 }
 
-function toJsonl(rows) {
-  return rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+function runBaselineRecall(hotRows, query, limit) {
+  return hotRows
+    .map((row) => ({ id: row.id, ...evaluateTrigger(row, { query }) }))
+    .filter((row) => row.triggerScore >= DEFAULT_MIN_TRIGGER &&
+      (row.hitTags.length > 0 || row.textScore >= DEFAULT_MIN_TAGLESS_TEXT_SCORE))
+    .sort((a, b) => b.triggerScore - a.triggerScore || a.id.localeCompare(b.id))
+    .slice(0, limit)
+    .map(({ id }) => id);
 }
 
-/**
- * Group A baseline: naive literal/tag overlap over raw hot tributaries
- * without lifecycle filtering, expiry, deletion ledger, semantic fusion, rerank, or cold archive.
- */
-function runBaselineRecall(hotRows, query, limit = 6) {
-  const scored = [];
-  for (const trib of hotRows) {
-    const trig = evaluateTrigger(trib, { query });
-    if (trig.triggerScore < DEFAULT_MIN_TRIGGER) continue;
-    if (trig.hitTags.length === 0 && trig.textScore < DEFAULT_MIN_TAGLESS_TEXT_SCORE) continue;
-    scored.push({ id: trib.id, score: trig.triggerScore });
-  }
-  scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
-  return scored.slice(0, limit).map((x) => x.id);
-}
-
-function computeGroupMetrics(perQueryResults) {
+function computeGroupMetrics(traces) {
   let tp = 0;
   let fp = 0;
   let fn = 0;
   let leakedCount = 0;
   let totalForbiddenChecks = 0;
+  const deletionChecksByType = {};
 
-  for (const row of perQueryResults) {
-    const expected = new Set(row.expectedIds);
-    const predicted = new Set(row.predictedIds);
-    const forbidden = new Set(row.forbiddenDeletedIds);
+  for (const { expectedIds, predictedIds, forbidden } of traces) {
+    const expected = new Set(expectedIds);
+    const predicted = new Set(predictedIds);
 
     for (const id of predicted) {
       if (expected.has(id)) tp += 1;
       else fp += 1;
-      if (forbidden.has(id)) leakedCount += 1;
     }
     for (const id of expected) {
       if (!predicted.has(id)) fn += 1;
     }
-    totalForbiddenChecks += forbidden.size;
+    for (const { id, type } of forbidden) {
+      const counts = deletionChecksByType[type] ??= { checks: 0, leaked: 0 };
+      counts.checks += 1;
+      totalForbiddenChecks += 1;
+      if (predicted.has(id)) {
+        counts.leaked += 1;
+        leakedCount += 1;
+      }
+    }
   }
-
-  const precision = tp + fp > 0 ? tp / (tp + fp) : 1;
-  const recall = tp + fn > 0 ? tp / (tp + fn) : 1;
-  const f1 = precision + recall > 0 ? (2 * precision * recall) / (precision + recall) : 0;
-  const deletionLeakage = totalForbiddenChecks > 0 ? leakedCount / totalForbiddenChecks : 0;
 
   return {
     tp,
@@ -78,183 +75,203 @@ function computeGroupMetrics(perQueryResults) {
     fn,
     leakedCount,
     totalForbiddenChecks,
-    precision: round4(precision),
-    recall: round4(recall),
-    f1: round4(f1),
-    deletionLeakage: round4(deletionLeakage),
+    deletionChecksByType,
+    precision: tp + fp === 0 ? 1 : tp / (tp + fp),
+    recall: tp + fn === 0 ? 1 : tp / (tp + fn),
+    f1: 2 * tp + fp + fn === 0 ? 1 : 2 * tp / (2 * tp + fp + fn),
+    deletionLeakage: totalForbiddenChecks === 0 ? 0 : leakedCount / totalForbiddenChecks,
   };
 }
 
-export async function runAblationEval({ fixturePath } = {}) {
-  const resolvedFixture = fixturePath || fileURLToPath(DEFAULT_FIXTURE_URL);
-  const fixture = JSON.parse(await readFile(resolvedFixture, 'utf8'));
-  const { conversation, nowMs, dims, hot, cold, deletions, queries } = fixture;
+function renderTable(groups) {
+  return [
+    '| Group | Config | Precision | Recall | F1 | Deletion Leakage |',
+    '| :--- | :--- | ---: | ---: | ---: | ---: |',
+    ...Object.entries(groups).map(([key, g]) =>
+      `| **${key}** (\`${g.label}\`) | ${g.description} | ${pct(g.precision)} | ${pct(g.recall)} | ${pct(g.f1)} | ${pct(g.deletionLeakage)} |`),
+  ].join('\n');
+}
 
-  const root = await mkdtemp(join(tmpdir(), 'memory-river-ablation-'));
-  try {
-    const hotRows = hot.map(({ ageDays, validToOffsetDays, vector: _vec, ...row }) => ({
+async function runCase({ root, conversation, nowMs, vectors, scenario, fixture }) {
+  const { id, query, limit = 6, hot, cold = [], deletions = [], ingest, expected, expectZeroOverlap = [] } = fixture;
+  const river = createMemoryRiver({ root, conversation });
+  const { store } = river;
+  const profiles = new Map();
+  const aliases = new Map();
+  const hotRecords = hot.map(({ quiet, ageDays = 2, validToOffsetDays, vector, relevance, ...row }) => {
+    profiles.set(row.id, { vector, relevance });
+    return {
+      ...row,
       conversation,
       occurred_at: nowMs - ageDays * DAY_MS,
       ...(validToOffsetDays !== undefined ? { valid_to: nowMs + validToOffsetDays * DAY_MS } : {}),
-      ...row,
-    }));
-    await writeFile(join(root, 'river-state.jsonl'), toJsonl(hotRows), 'utf8');
-
-    const textToVector = new Map();
-    const docToId = new Map();
-    for (let i = 0; i < hotRows.length; i += 1) {
-      const embedText = buildTributaryEmbeddingText(hotRows[i]);
-      textToVector.set(embedText, hot[i].vector);
-      docToId.set(embedText, hotRows[i].id);
-    }
-
-    const coldRows = cold.map(({ vector: _vec, ...row }) => ({
-      conversation,
-      ...row,
-    }));
-    for (const coldRow of coldRows) {
-      docToId.set(buildTributaryEmbeddingText({ summary: coldRow.text, tags: coldRow.tags }), coldRow.id);
-    }
-
-    await writeFile(join(root, 'cold-archive.jsonl'), toJsonl(coldRows), 'utf8');
-    await writeFile(
-      join(root, 'cold-archive-vectors.json'),
-      JSON.stringify({
-        dims,
-        items: Object.fromEntries(cold.map((c) => [c.id, { vector: c.vector }])),
-      }),
-      'utf8',
-    );
-
-    for (const del of deletions) {
-      await appendDeletion({
-        root,
-        op_id: del.op_id,
-        conversation,
-        target_type: del.target_type,
-        target_id: del.target_id,
-        fingerprint: del.fingerprint ?? null,
-        deleted_at: nowMs - DAY_MS,
-      });
-    }
-
-    const zeroVector = Array.from({ length: dims }, () => 0);
-    await refreshRiverVectorCache({
-      root,
-      nowMs,
-      embedFn: async (text) => textToVector.get(text) ?? zeroVector,
-    });
-
-    const queryToVector = new Map(queries.map((q) => [q.query, q.queryVector]));
-    const embedFn = async (text) => queryToVector.get(text) ?? textToVector.get(text) ?? zeroVector;
-
-    const river = createMemoryRiver({ root, conversation });
-    const traces = { A: [], B: [], C: [], D: [] };
-
-    for (const q of queries) {
-      const predA = runBaselineRecall(hotRows, q.query);
-      traces.A.push({ id: q.id, category: q.category, expectedIds: q.expectedIds, forbiddenDeletedIds: q.forbiddenDeletedIds, predictedIds: predA });
-
-      const resB = await recallTributaries({
-        root,
-        conversation,
-        query: q.query,
-        nowMs,
-        semanticMode: 'off',
-        rerankMode: 'off',
-      });
-      traces.B.push({
-        id: q.id,
-        category: q.category,
-        expectedIds: q.expectedIds,
-        forbiddenDeletedIds: q.forbiddenDeletedIds,
-        predictedIds: resB.items.map((x) => x.id),
-      });
-
-      const resC = await recallTributaries({
-        root,
-        conversation,
-        query: q.query,
-        nowMs,
-        semanticMode: 'active',
-        semanticOptions: { embedFn },
-        rerankMode: 'off',
-      });
-      traces.C.push({
-        id: q.id,
-        category: q.category,
-        expectedIds: q.expectedIds,
-        forbiddenDeletedIds: q.forbiddenDeletedIds,
-        predictedIds: resC.items.map((x) => x.id),
-      });
-
-      const fetchFn = async (_url, req) => {
-        const docs = JSON.parse(req.body).documents;
-        const scores = q.rerankScores || {};
-        return Response.json({
-          results: docs.map((doc, index) => {
-            const docId = docToId.get(doc) ?? '';
-            return { index, relevance_score: Number(scores[docId] ?? 0.05) };
-          }),
-        });
-      };
-
-      const resD = await river.recall(q.query, {
-        nowMs,
-        semanticMode: 'active',
-        semanticOptions: { embedFn },
-        rerankMode: 'active',
-        rerankOptions: {
-          baseUrl: 'https://rerank.example.test/v1/rerank',
-          apiKey: 'ablation-rerank-test',
-          threshold: 0.5,
-          fetchFn,
-        },
-        coldArchive: {
-          mode: 'active',
-          preCos: 0.5,
-          rerankThreshold: 0.4,
-          embedFn,
-          baseUrl: 'https://rerank.example.test/v1/rerank',
-          apiKey: 'ablation-rerank-test',
-          fetchFn,
-        },
-      });
-      const predD = [...new Set([...resD.items.map((x) => x.id), ...resD.coldItems.map((x) => x.id)])];
-      traces.D.push({
-        id: q.id,
-        category: q.category,
-        expectedIds: q.expectedIds,
-        forbiddenDeletedIds: q.forbiddenDeletedIds,
-        predictedIds: predD,
-      });
-    }
-
-    const groups = {
-      A: { label: 'baseline', description: 'Literal/tag matching only (no lifecycle, no deletions)', ...computeGroupMetrics(traces.A), traces: traces.A },
-      B: { label: '+governance', description: 'Lifecycle + expiry + river-deletions ledger', ...computeGroupMetrics(traces.B), traces: traces.B },
-      C: { label: '+semantic', description: 'B + deterministic local semantic fusion', ...computeGroupMetrics(traces.C), traces: traces.C },
-      D: { label: 'full-river', description: 'C + rerank + cold archive + deletion ledger', ...computeGroupMetrics(traces.D), traces: traces.D },
+      importance: 4,
+      emotion_peak: 0.78,
+      decay_policy: 'standard',
     };
+  });
+  await store.writeTributaries(() => ({ entries: hotRecords }), { nowMs });
+  for (const row of hot.filter((record) => record.quiet)) {
+    const result = await river.quiet({ id: row.id, nowMs: nowMs - DAY_MS });
+    assert.equal(result.ok, true, `${id}: quiet should succeed`);
+  }
 
-    const markdownTable = [
-      '| Group | Config | Precision | Recall | F1 | Deletion Leakage |',
-      '| :--- | :--- | ---: | ---: | ---: | ---: |',
-      ...['A', 'B', 'C', 'D'].map((key) => {
-        const g = groups[key];
-        return `| **${key}** (\`${g.label}\`) | ${g.description} | ${pct(g.precision)} | ${pct(g.recall)} | ${pct(g.f1)} | ${pct(g.deletionLeakage)} |`;
-      }),
-    ].join('\n');
+  if (ingest) {
+    const { id: alias, vector, relevance, summary, ...fields } = ingest.candidate;
+    const result = await ingestRiverDay({
+      root,
+      conversation,
+      date: new Date(nowMs - DAY_MS).toISOString().slice(0, 10),
+      items: [{ id: 'source-turn', text: summary, at: nowMs - DAY_MS }],
+      extractor: () => [{ ...fields, summary, quote: summary, importance: 4, emotion_peak: 0.8 }],
+      minMessages: 1,
+      refreshVectors: false,
+      supersedeMode: 'active',
+      env: {},
+      nowMs: nowMs - DAY_MS,
+    });
+    assert.equal(result.added, 1, `${id}: ingest should persist the incoming event`);
+    assert.deepEqual(result.supersededIds, ingest.exception ? [] : ['previous'], id);
+    assert.deepEqual(result.supersedeBlockedIds, ingest.exception ? ['previous'] : [], id);
+    assert.equal((await store.getTributary('previous')).superseded_by, ingest.exception ? undefined : result.ids[0], id);
+    aliases.set(result.ids[0], alias);
+    profiles.set(result.ids[0], { vector, relevance });
+  }
 
+  const hotRows = await store.listAllTributaries();
+  for (const targetId of expectZeroOverlap) {
+    const target = hotRows.find((row) => row.id === targetId);
+    assert.ok(target, `${id}: missing zero-overlap target`);
+    const hits = evaluateTrigger(target, { query });
+    assert.equal(hits.hitTags.length + hits.asciiWordHits + hits.cjkBigramHits, 0, `${id}: lexical overlap`);
+  }
+
+  const forbidden = deletions.flatMap((entry) => entry.forbidden.map((id) => ({ id, type: entry.target_type })));
+  for (const [index, { forbidden: _ids, ...deletion }] of deletions.entries()) {
+    await appendDeletion({
+      ...deletion,
+      root,
+      conversation,
+      op_id: `ablation-delete-${index}`,
+      deleted_at: nowMs - DAY_MS,
+    });
+  }
+
+  const docs = new Map();
+  const registerDoc = (text, profile, rowId) => {
+    assert.ok(vectors[profile.vector], `${id}: unknown vector ${profile.vector}`);
+    assert.ok(!docs.has(text), `${id}: duplicate embedding document`);
+    docs.set(text, { ...profile, id: rowId });
+  };
+  for (const row of hotRows) {
+    registerDoc(buildTributaryEmbeddingText(row), profiles.get(row.id), row.id);
+  }
+  const cache = await refreshRiverVectorCache({ root, embedFn: (text) => vectors[docs.get(text).vector] });
+  assert.equal(cache.embeddedCount, hotRows.length, `${id}: hot vector cache incomplete`);
+
+  if (cold.length) {
+    const records = [];
+    const items = {};
+    for (const { vector, relevance, ...row } of cold) {
+      registerDoc(buildTributaryEmbeddingText({ summary: row.text, tags: row.tags }), { vector, relevance }, row.id);
+      records.push({ ...row, conversation });
+      items[row.id] = { vector: vectors[vector] };
+    }
+    await writeFile(join(root, 'cold-archive.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    await writeFile(join(root, 'cold-archive-vectors.json'), JSON.stringify({ dims: vectors.topic.length, items }));
+  }
+
+  const embedFn = async (text) => {
+    assert.equal(text, query.trim(), `${id}: unexpected query embedding input`);
+    return vectors.topic;
+  };
+  const rerankRequests = [];
+  const rerankOptions = {
+    baseUrl: 'https://rerank.example.test/v1/rerank',
+    apiKey: 'ablation-fixture',
+    model: 'ablation-fixture',
+    env: {},
+    fetchFn: async (_url, request) => {
+      const { documents } = JSON.parse(request.body);
+      rerankRequests.push(...documents.map((doc) => docs.get(doc).id));
+      return Response.json({
+        results: documents.map((doc, index) => ({ index, relevance_score: docs.get(doc).relevance })),
+      });
+    },
+  };
+  const recallOptions = { root, conversation, query, nowMs, limit, rerankMode: 'off' };
+  const B = await recallTributaries({ ...recallOptions, semanticMode: 'off' });
+  const C = await recallTributaries({ ...recallOptions, semanticMode: 'active', semanticOptions: { embedFn } });
+  const D = await river.recall(query, {
+    nowMs,
+    limit,
+    semanticMode: 'active',
+    semanticOptions: { embedFn },
+    rerankMode: 'active',
+    rerankOptions,
+    ...(cold.length ? { includeCold: true, coldArchive: { ...rerankOptions, mode: 'active', embedFn } } : {}),
+  });
+  assert.ok(!B.degraded && !C.degraded && !C.semantic?.degraded && !D.diagnostics.degraded &&
+    !D.diagnostics.hot?.rerank?.degraded, `${id}: a recall path degraded`);
+
+  const toIds = (rows) => rows.map((row) => row.id);
+  const predictions = {
+    A: runBaselineRecall(hotRows, query, limit),
+    B: toIds(B.items),
+    C: toIds(C.items),
+    D: [...toIds(D.items), ...toIds(D.coldItems)],
+  };
+  const knownIds = new Set([...toIds(hotRows).map((id) => aliases.get(id) ?? id), ...toIds(cold)]);
+  const forbiddenDeletedIds = forbidden.map(({ id }) => id);
+  for (const targetId of [...expected, ...forbiddenDeletedIds]) {
+    assert.ok(knownIds.has(targetId), `${id}: annotation references missing record ${targetId}`);
+  }
+  assert.ok(!rerankRequests.some((rowId) => forbiddenDeletedIds.includes(rowId)), id + ': a deleted record reached rerank');
+
+  return Object.fromEntries(Object.entries(predictions).map(([group, ids]) => [group, {
+    id, category: scenario, expectedIds: expected, forbiddenDeletedIds, forbidden,
+    predictedIds: [...new Set(ids.map((rowId) => aliases.get(rowId) ?? rowId))],
+  }]));
+}
+
+export async function runAblationEval({ fixturePath } = {}) {
+  const { conversation, nowMs, vectors, scenarios: fixtureScenarios } = JSON.parse(
+    await readFile(fixturePath ?? DEFAULT_FIXTURE_URL, 'utf8'),
+  );
+  const root = await mkdtemp(join(tmpdir(), 'memory-river-ablation-'));
+  try {
+    const traces = Object.fromEntries(Object.keys(GROUPS).map((group) => [group, []]));
+    const scenarios = {};
+    const caseIds = new Set();
+    for (const [scenario, { title, cases }] of Object.entries(fixtureScenarios)) {
+      const scenarioTraces = Object.fromEntries(Object.keys(GROUPS).map((group) => [group, []]));
+      for (const fixture of cases) {
+        assert.ok(!caseIds.has(fixture.id), `Duplicate ablation case ${fixture.id}`);
+        caseIds.add(fixture.id);
+        const caseRoot = join(root, String(caseIds.size));
+        await mkdir(caseRoot);
+        const result = await runCase({ root: caseRoot, conversation, nowMs, vectors, scenario, fixture });
+        for (const [group, trace] of Object.entries(result)) {
+          traces[group].push(trace);
+          scenarioTraces[group].push(trace);
+        }
+      }
+      const groups = Object.fromEntries(Object.entries(GROUPS).map(([group, config]) =>
+        [group, { ...config, ...computeGroupMetrics(scenarioTraces[group]) }]));
+      scenarios[scenario] = { title, queryCount: cases.length, groups };
+    }
+    const groups = Object.fromEntries(Object.entries(GROUPS).map(([group, config]) =>
+      [group, { ...config, ...computeGroupMetrics(traces[group]), traces: traces[group] }]));
     return {
-      fixture: resolvedFixture,
-      queryCount: queries.length,
+      fixture: fixturePath ?? DEFAULT_FIXTURE,
+      queryCount: caseIds.size,
       groups,
-      markdownTable,
+      scenarios,
+      markdownTable: renderTable(groups),
       summary: {
-        f1GainDvsA: round4(groups.D.f1 - groups.A.f1),
-        recallGainCvsB: round4(groups.C.recall - groups.B.recall),
-        zeroLeakageOnGovernedGroups: groups.B.deletionLeakage === 0 && groups.C.deletionLeakage === 0 && groups.D.deletionLeakage === 0,
+        f1GainDvsA: groups.D.f1 - groups.A.f1,
+        recallGainCvsB: groups.C.recall - groups.B.recall,
+        zeroLeakageOnGovernedGroups: [groups.B, groups.C, groups.D].every((group) => group.leakedCount === 0),
       },
     };
   } finally {
@@ -263,22 +280,24 @@ export async function runAblationEval({ fixturePath } = {}) {
 }
 
 async function main() {
-  const jsonFlag = process.argv.includes('--json');
   const result = await runAblationEval();
-  if (jsonFlag) {
+  if (process.argv.includes('--json')) {
     console.log(JSON.stringify(result, null, 2));
     return;
   }
   console.log(`Memory River A/B/C/D Offline Ablation (${result.queryCount} synthetic queries)\n`);
   console.log(result.markdownTable);
+  for (const { title, queryCount, groups } of Object.values(result.scenarios)) {
+    console.log(`\n### ${title} (${queryCount} queries)\n\n${renderTable(groups)}`);
+  }
   console.log(
-    `\nSummary: F1(D - A) = +${(result.summary.f1GainDvsA * 100).toFixed(1)}pp, `
-    + `Recall(C - B) = +${(result.summary.recallGainCvsB * 100).toFixed(1)}pp, `
+    `\nF1(D - A) = ${(result.summary.f1GainDvsA * 100).toFixed(1)} pp, `
+    + `Recall(C - B) = ${(result.summary.recallGainCvsB * 100).toFixed(1)} pp, `
     + `Zero Deletion Leakage (B/C/D) = ${result.summary.zeroLeakageOnGovernedGroups}`,
   );
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   main().catch((err) => {
     console.error('Ablation eval failed:', err);
     process.exitCode = 1;

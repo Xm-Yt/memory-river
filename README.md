@@ -103,16 +103,31 @@ npm run sanitize-check  # 运行私域信息与密钥泄漏扫描
 
 ### 离线 A/B/C/D 消融评测（`npm run eval:ablation`）
 
-在 8 条涵盖活跃事实、静默/过期旧事、删除账本防线、零字面重叠语义改写与冷档长尾的纯合成用例上实测：
+48 条纯合成中英文查询覆盖六类场景，每类 8 条，每条使用独立临时账本和固定时钟。评测运行真实写入、召回和过滤逻辑，向量与精排响应由离线夹具提供。
 
 | Group | Config | Precision | Recall | F1 | Deletion Leakage |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **A** (`baseline`) | Literal/tag matching only (no lifecycle, no deletions) | 33.3% | 50.0% | 40.0% | 66.7% |
-| **B** (`+governance`) | Lifecycle + expiry + river-deletions ledger | 100.0% | 50.0% | 66.7% | 0.0% |
-| **C** (`+semantic`) | B + deterministic local semantic fusion | 75.0% | 75.0% | 75.0% | 0.0% |
-| **D** (`full-river`) | C + rerank + cold archive + deletion ledger | 100.0% | 100.0% | 100.0% | 0.0% |
+| **A** (`baseline`) | Literal/tag matching on raw hot rows | 51.2% | 48.8% | 50.0% | 80.0% |
+| **B** (`+governance`) | A + lifecycle, supersession and deletion ledger | 100.0% | 53.5% | 69.7% | 0.0% |
+| **C** (`+semantic`) | B + semantic fusion | 81.4% | 81.4% | 81.4% | 0.0% |
+| **D** (`full-river`) | C + rerank and cold archive | 100.0% | 97.7% | 98.8% | 0.0% |
 
-> `D` 组相比纯字面/标签基线 `A` 组综合 **F1 提升 +60.0pp**，且 **B/C/D 三组删除泄露率均为 0.0%**。
+每格依次为 Precision / Recall / F1 / Deletion Leakage。
+
+| 场景 | A | B | C | D |
+| :--- | ---: | ---: | ---: | ---: |
+| Active Direct Recall | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% |
+| Supersede & Temporary Exception | 66.7% / 100.0% / 80.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% |
+| Lifecycle Decay & Quiet | 20.0% / 50.0% / 28.6% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% |
+| Deletion Ledger Zero-Leakage | 27.3% / 100.0% / 42.9% / 80.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% |
+| Zero-Overlap Semantic Paraphrase | 100.0% / 0.0% / 0.0% / 0.0% | 100.0% / 0.0% / 0.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% | 100.0% / 100.0% / 100.0% / 0.0% |
+| Cold Archive & Hard Distractors | 100.0% / 0.0% / 0.0% / 0.0% | 100.0% / 0.0% / 0.0% / 0.0% | 33.3% / 33.3% / 33.3% / 0.0% | 100.0% / 91.7% / 95.7% / 0.0% |
+
+指标按支流 ID 做微平均。无预测时 Precision 记为 100%，无正例时 Recall 记为 100%。删除泄露率按禁止返回的支流 ID 计算，10 个检查中包括两个冷档副本。无删除检查的场景记为 0.0%。
+
+D 组总 F1 比 A 组提升 **48.8 个百分点**。B/C/D 各通过 10 个删除检查。冷档场景保留一个精排低于阈值的相关项，D 组漏召这一项。夹具结果用于检验检索逻辑和门槛，真实模型的召回率需要用模型实测。
+
+运行 `npm run eval:ablation -- --json` 可查看六场景的指标、按删除类型统计的检查数与泄露数及每条查询的预测。
 
 <a id="exports"></a>
 
@@ -240,7 +255,7 @@ memory-river/
 - **4-op Public API (`src/index.mjs`)**: `createMemoryRiver()` exposes `write`, `recall`, `update`, and `delete` while re-exporting all `v0.2.2` `river-bridge.mjs` functions for 100% backward compatibility (with built-in TypeScript declarations in `types/`).
 - **3 User Boundary Actions (`src/river-boundaries.mjs`)**: `forgetMemory` (irreversible hash-chain deletion), `quietMemory` (reversible `damped` quiet), and `restoreMemory` (controlled `damped -> active` restore with `DELETED_IN_LEDGER` anti-resurrection guard).
 - **Tamper-Evident Deletion Ledger (`src/river-deletions.mjs`)**: SHA-256 hash-chained JSONL ledger with atomic checkpoints, `+1` crash roll-forward recovery, and cross-process locking—enforcing **0.0% deletion leakage** across recall, cold archive, and daily ingest.
-- **Reproducible Offline Ablation (`npm run eval:ablation`)**: Improves overall F1 from **40.0%** (Group A baseline) to **100.0%** (Group D full-river) across 8 deterministic synthetic queries with 0.0% deletion leakage on all governed groups.
+- **Reproducible Offline Ablation (`npm run eval:ablation`)**: Across 48 deterministic synthetic queries in six scenarios, F1 rises from **50.0%** (A) to **98.8%** (D), with **0.0%** deletion leakage in B, C, and D.
 
 ```bash
 npm run quickstart && npm test && npm run eval:ablation && npm run sanitize-check

@@ -1,230 +1,522 @@
 {
-  "conversation": "desktop:ablation-bench",
-  "nowMs": 1796119200000,
-  "dims": 9,
-  "hot": [
-    {
-      "id": "trib-coffee",
-      "tags": ["咖啡", "手冲", "耶加雪菲", "偏好"],
-      "summary": "周末早上习惯喝手冲浅烘耶加雪菲咖啡，不喜欢加糖或奶精。",
-      "quote": "周末早上来一杯手冲耶加雪菲最舒服，千万别加糖。",
-      "ageDays": 10,
-      "importance": 5,
-      "emotion_peak": 0.85,
-      "decay_policy": "immune",
-      "flow_state": "active",
-      "vector": [1, 0, 0, 0, 0, 0, 0, 0, 0]
+  "conversation": "synthetic:ablation",
+  "nowMs": 1767268800000,
+  "vectors": {"topic":[1,0],"near":[0.92,0.392],"other":[0,1],"related":[0.69,0.724]},
+  "scenarios": {
+    "active_direct": {
+      "title": "Active Direct Recall",
+      "cases": [
+        {
+          "id": "kiln",
+          "query": "陶艺课的素烧温度怎么设？",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["釉烧","浇釉"],"summary":"釉烧前薄浇透明釉。","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["陶艺课","素烧","温度"],"summary":"陶艺课的素烧温度设为九百度。","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "shuttle",
+          "query": "园区摆渡车末班从哪发？",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["园区","自行车"],"summary":"园区自行车停在北门。","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["园区","摆渡车","末班"],"summary":"园区摆渡车末班从西门出发。","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "seed-trays",
+          "query": "育苗盘在温室哪一层架子？",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["温室","浇水"],"summary":"温室的浇水记录贴在墙上。","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["育苗盘","温室","架子"],"summary":"育苗盘放在温室第二层架子。","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "rehearsal",
+          "query": "合唱排练需要带哪两样东西？",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["演出","领结"],"summary":"正式演出才需要领结。","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["合唱","排练"],"summary":"合唱排练要带铅笔和乐谱。","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "slide-export",
+          "query": "Which slide export format and aspect ratio did we agree on?",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["slide export","filename"],"summary":"Slide export filenames have a date prefix.","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["slide export","aspect ratio","format"],"summary":"Slide export uses PDF with a 16:9 aspect ratio.","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "fermentation",
+          "query": "What is the sourdough bulk fermentation timing?",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["sourdough","storage"],"summary":"Sourdough starter storage uses a sealed jar.","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["sourdough","bulk fermentation","timing"],"summary":"Sourdough bulk fermentation takes four hours.","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "bike-kit",
+          "query": "What is packed in the bicycle puncture repair kit?",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["bicycle","headlight"],"summary":"Bicycle headlight uses rechargeable cells.","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["bicycle","puncture","repair kit"],"summary":"The bicycle puncture repair kit contains two levers, patches, and a pump.","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        },
+        {
+          "id": "screening",
+          "query": "Which room and start time for the film screening?",
+          "limit": 1,
+          "hot": [
+            {"id":"a-alternative","tags":["snacks","interval"],"summary":"Snacks are offered at the interval.","vector":"related","relevance":0.18},
+            {"id":"z-current","tags":["film screening","room","start time"],"summary":"The film screening starts at seven in the small auditorium.","vector":"topic","relevance":0.94}
+          ],
+          "expected": ["z-current"]
+        }
+      ]
     },
-    {
-      "id": "trib-hiking",
-      "tags": ["爬山", "徒步", "森林步道", "相机"],
-      "summary": "约好晴朗的周六去城郊森林步道徒步，顺便带微单相机拍秋叶。",
-      "quote": "周六早点出发去森林步道走一圈，把微单带上。",
-      "ageDays": 8,
-      "importance": 4,
-      "emotion_peak": 0.8,
-      "decay_policy": "slow",
-      "flow_state": "active",
-      "vector": [0, 1, 0, 0, 0, 0, 0, 0, 0]
+    "supersede_exception": {
+      "title": "Supersede & Temporary Exception",
+      "cases": [
+        {
+          "id": "tea",
+          "query": "平时早餐茶要选哪个口味？",
+          "ingest": {"candidate":{"id":"incoming","tags":["早餐茶","口味"],"summary":"从今往后早餐茶的口味固定为红茶。","vector":"topic","relevance":0.97,"supersedes":["previous"]},"exception":false},
+          "hot": [
+            {"id":"previous","tags":["早餐茶","口味"],"summary":"早餐茶的口味以前固定为茉莉。","vector":"topic","relevance":0.93}
+          ],
+          "expected": ["incoming"]
+        },
+        {
+          "id": "report",
+          "query": "Which weekly report format is current?",
+          "ingest": {"candidate":{"id":"incoming","tags":["weekly report","format"],"summary":"From now on the weekly report format is a shared Markdown document.","vector":"topic","relevance":0.97,"fact_key":"standing-setting"},"exception":false},
+          "hot": [
+            {"id":"previous","tags":["weekly report","format"],"summary":"The weekly report format was previously a PDF.","vector":"topic","relevance":0.93,"fact_key":"standing-setting"}
+          ],
+          "expected": ["incoming"]
+        },
+        {
+          "id": "tool-return",
+          "query": "工具借用归还台现在在哪？",
+          "ingest": {"candidate":{"id":"incoming","tags":["工具借用","归还台"],"summary":"工具借用的归还台正式改到南门值班室。","vector":"topic","relevance":0.97,"fact_key":"standing-setting"},"exception":false},
+          "hot": [
+            {"id":"previous","tags":["工具借用","归还台"],"summary":"工具借用的归还台原来在西门柜台。","vector":"topic","relevance":0.93,"fact_key":"standing-setting"}
+          ],
+          "expected": ["incoming"]
+        },
+        {
+          "id": "review-slot",
+          "query": "What is the standing rehearsal review time?",
+          "ingest": {"candidate":{"id":"incoming","tags":["standing","rehearsal review","time"],"summary":"The standing rehearsal review time is now Friday morning.","vector":"topic","relevance":0.97,"supersedes":["previous"]},"exception":false},
+          "hot": [
+            {"id":"previous","tags":["standing","rehearsal review","time"],"summary":"The standing rehearsal review time used to be Monday afternoon.","vector":"topic","relevance":0.93}
+          ],
+          "expected": ["incoming"]
+        },
+        {
+          "id": "sweetness",
+          "query": "平时气泡饮料选哪个牌子的无糖款？",
+          "ingest": {"candidate":{"id":"incoming","tags":["单次活动"],"summary":"今天破例在庆功杯里放一勺蜂蜜。","vector":"other","relevance":0.14,"supersedes":["previous"]},"exception":true},
+          "hot": [
+            {"id":"previous","tags":["气泡饮料","无糖款"],"summary":"气泡饮料平时选无糖款，优先果园牌。","vector":"topic","relevance":0.93}
+          ],
+          "expected": ["previous"]
+        },
+        {
+          "id": "route",
+          "query": "平常通勤路线走哪座桥？",
+          "ingest": {"candidate":{"id":"incoming","tags":["单次活动"],"summary":"就这一次为了取展品，改从河堤绕行。","vector":"other","relevance":0.14,"fact_key":"standing-setting"},"exception":true},
+          "hot": [
+            {"id":"previous","tags":["通勤路线","桥"],"summary":"通勤路线固定走青石桥。","vector":"topic","relevance":0.93,"fact_key":"standing-setting"}
+          ],
+          "expected": ["previous"]
+        },
+        {
+          "id": "lunchbox",
+          "query": "带去公司的午餐便当平常用哪只保温盒？",
+          "ingest": {"candidate":{"id":"incoming","tags":["单次活动"],"summary":"临时例外，野餐把水果装进藤篮。","vector":"other","relevance":0.14,"supersedes":["previous"]},"exception":true},
+          "hot": [
+            {"id":"previous","tags":["午餐便当","保温盒"],"summary":"午餐便当经常用方形保温盒。","vector":"topic","relevance":0.93}
+          ],
+          "expected": ["previous"]
+        },
+        {
+          "id": "recorder",
+          "query": "录音交稿平常用哪种采样率？",
+          "ingest": {"candidate":{"id":"incoming","tags":["单次活动"],"summary":"仅此一次，做整点报时的电话音频用窄带规格。","vector":"other","relevance":0.14,"fact_key":"standing-setting"},"exception":true},
+          "hot": [
+            {"id":"previous","tags":["录音交稿","采样率"],"summary":"录音交稿统一选择四十八千赫的采样率。","vector":"topic","relevance":0.93,"fact_key":"standing-setting"}
+          ],
+          "expected": ["previous"]
+        }
+      ]
     },
-    {
-      "id": "trib-swim",
-      "tags": ["游泳", "周三", "蛙泳"],
-      "summary": "每周三晚上去东区泳馆游一千米蛙泳。",
-      "quote": "周三下班直接去东区泳馆游一千米蛙泳。",
-      "ageDays": 5,
-      "importance": 4,
-      "emotion_peak": 0.78,
-      "decay_policy": "standard",
-      "flow_state": "active",
-      "vector": [0, 0, 1, 0, 0, 0, 0, 0, 0]
+    "lifecycle_quiet": {
+      "title": "Lifecycle Decay & Quiet",
+      "cases": [
+        {
+          "id": "guest-pass",
+          "query": "临展访客通行证现在还能用吗？",
+          "hot": [
+            {"id":"a-stale","tags":["临展","访客通行证"],"summary":"临展访客通行证仅限昨日入场。","vector":"topic","relevance":0.91,"validToOffsetDays":0}
+          ],
+          "expected": []
+        },
+        {
+          "id": "reservation",
+          "query": "Is the makerspace lathe reservation still valid?",
+          "hot": [
+            {"id":"a-stale","tags":["lathe reservation","makerspace"],"summary":"The makerspace lathe reservation covered last Tuesday.","vector":"topic","relevance":0.91,"validToOffsetDays":-1}
+          ],
+          "expected": []
+        },
+        {
+          "id": "poster-sale",
+          "query": "市集海报预售窗口目前是什么时间？",
+          "hot": [
+            {"id":"a-stale","tags":["市集","海报预售"],"summary":"市集海报预售原来在午间开放。","vector":"topic","relevance":0.91,"validToOffsetDays":-20},
+            {"id":"z-live","tags":["市集","海报预售"],"summary":"市集海报预售已调整为傍晚。","vector":"near","relevance":0.96}
+          ],
+          "expected": ["z-live"]
+        },
+        {
+          "id": "motion",
+          "query": "What about the old club motion on folding chairs?",
+          "hot": [
+            {"id":"a-stale","tags":["club motion","folding chairs"],"summary":"The club motion about folding chairs was closed.","vector":"topic","relevance":0.91,"quiet":true}
+          ],
+          "expected": []
+        },
+        {
+          "id": "inventory",
+          "query": "仓库盘点漏记那件事怎么处理？",
+          "hot": [
+            {"id":"a-stale","tags":["仓库","盘点","漏记"],"summary":"仓库盘点漏记已当面解决，双方决定翻篇。","vector":"topic","relevance":0.91,"quiet":true}
+          ],
+          "expected": []
+        },
+        {
+          "id": "relay",
+          "query": "What are the relay baton handoff instructions?",
+          "hot": [
+            {"id":"a-stale","tags":["relay","baton","handoff"],"summary":"The relay baton handoff used to happen beside the bench.","vector":"topic","relevance":0.91,"quiet":true},
+            {"id":"z-live","tags":["relay","baton","handoff"],"summary":"Relay baton handoff now happens inside the marked lane.","vector":"near","relevance":0.96}
+          ],
+          "expected": ["z-live"]
+        },
+        {
+          "id": "saw-blade",
+          "query": "Which table saw blade goes with the plywood jig?",
+          "limit": 1,
+          "hot": [
+            {"id":"a-stale","tags":["table saw","blade","plywood jig"],"summary":"The table saw blade for the plywood jig was a 24-tooth blade.","vector":"topic","relevance":0.91,"ageDays":150},
+            {"id":"z-live","tags":["table saw"],"summary":"The table saw replacement blade for plywood is 60-tooth.","vector":"near","relevance":0.96}
+          ],
+          "expected": ["z-live"]
+        },
+        {
+          "id": "ceramic-rack",
+          "query": "陶瓷架样品用哪个标识颜色？",
+          "limit": 1,
+          "hot": [
+            {"id":"a-stale","tags":["陶瓷架","样品","标识颜色"],"summary":"陶瓷架样品原来用黄色标识颜色。","vector":"topic","relevance":0.91,"ageDays":210},
+            {"id":"z-live","tags":["陶瓷架"],"summary":"陶瓷架样品当前用蓝色标签。","vector":"near","relevance":0.96}
+          ],
+          "expected": ["z-live"]
+        }
+      ]
     },
-    {
-      "id": "trib-swim-distractor",
-      "tags": ["礼物", "泳镜", "生日"],
-      "summary": "上个月买了一副防雾泳镜和泳帽送给朋友当生日礼物。",
-      "quote": "挑了蓝色防雾泳镜当生日礼物。",
-      "ageDays": 12,
-      "importance": 3,
-      "emotion_peak": 0.6,
-      "decay_policy": "standard",
-      "flow_state": "active",
-      "vector": [0, 0, 0.72, 0, 0, 0, 0, 0, 0.6939]
+    "deletion_ledger": {
+      "title": "Deletion Ledger Zero-Leakage",
+      "cases": [
+        {
+          "id": "mural",
+          "query": "Which mural sketch is in the workshop binder?",
+          "deletions": [{"target_type":"tributary","target_id":"removed","forbidden":["removed"]}],
+          "hot": [
+            {"id":"removed","tags":["mural sketch","workshop binder"],"summary":"The obsolete mural sketch showed a green arch.","vector":"topic","relevance":0.99},
+            {"id":"retained","tags":["mural sketch","workshop binder"],"summary":"The workshop binder keeps the revised mural sketch of two hills.","vector":"near","relevance":0.96}
+          ],
+          "expected": ["retained"]
+        },
+        {
+          "id": "puppet",
+          "query": "木偶展览的背景布图案是什么？",
+          "deletions": [{"target_type":"tributary","target_id":"withdrawn-reference","fingerprint":"withdrawn-proof","forbidden":["removed"]}],
+          "hot": [
+            {"id":"removed","tags":["木偶展览","背景布"],"summary":"木偶展览旧背景布的图案是三角格。","vector":"topic","relevance":0.99,"fingerprint":"withdrawn-proof"}
+          ],
+          "expected": []
+        },
+        {
+          "id": "tile",
+          "query": "马赛克瓷砖样板的顺序怎么排？",
+          "deletions": [{"target_type":"message","target_id":"message-draft","forbidden":["removed"]}],
+          "hot": [
+            {"id":"removed","tags":["马赛克","瓷砖样板"],"summary":"马赛克瓷砖样板旧排序为紫白黄。","vector":"topic","relevance":0.99,"source_message_ids":["in-message-draft"]},
+            {"id":"retained","tags":["马赛克","瓷砖样板"],"summary":"马赛克瓷砖样板现按深浅排列。","vector":"near","relevance":0.96}
+          ],
+          "expected": ["retained"]
+        },
+        {
+          "id": "map",
+          "query": "Where did the library floor map put the display shelf?",
+          "deletions": [{"target_type":"message","target_id":"message-source-key","forbidden":["removed"]}],
+          "hot": [
+            {"id":"removed","tags":["floor map","display shelf"],"summary":"The draft floor map put the display shelf near the stairs.","vector":"topic","relevance":0.99,"source_key":"message-source-key"}
+          ],
+          "expected": []
+        },
+        {
+          "id": "beads",
+          "query": "What is the glass bead sorting rule?",
+          "deletions": [{"target_type":"fact","target_id":"bead-sorting-rule","forbidden":["removed"]}],
+          "hot": [
+            {"id":"removed","tags":["glass bead","sorting rule"],"summary":"The old glass bead sorting rule grouped all colors together.","vector":"topic","relevance":0.99,"fact_key":"bead-sorting-rule"},
+            {"id":"retained","tags":["glass bead","sorting rule"],"summary":"The glass bead sorting rule now groups by bead diameter.","vector":"near","relevance":0.96}
+          ],
+          "expected": ["retained"]
+        },
+        {
+          "id": "ink",
+          "query": "版画印刷用哪种调墨比例？",
+          "deletions": [{"target_type":"fact","target_id":"withdrawn-reference","fingerprint":"withdrawn-proof","forbidden":["removed"]}],
+          "hot": [
+            {"id":"removed","tags":["版画","调墨比例"],"summary":"版画试印用的调墨比例是二比三。","vector":"topic","relevance":0.99,"fingerprint":"withdrawn-proof"}
+          ],
+          "expected": []
+        },
+        {
+          "id": "shadow-play",
+          "query": "皮影排演时用了哪套幕布？",
+          "deletions": [{"target_type":"message","target_id":"withdrawn-source","forbidden":["removed","archived-copy"]}],
+          "hot": [
+            {"id":"removed","tags":["皮影","排演","幕布"],"summary":"皮影排演在备用幕布上试过一条纸边。","vector":"topic","relevance":0.99,"source_message_id":"withdrawn-source"}
+          ],
+          "cold": [
+            {"id":"archived-copy","tags":["皮影","排演","幕布"],"text":"旧档记录了皮影排演用备用幕布试放镂纸边饰。","day":"2022-10-15","vector":"topic","relevance":0.99,"message_id":"withdrawn-source"},
+            {"id":"archive-control","tags":["工艺目录"],"text":"纸雕陈列采用镂空造型。","day":"2022-10-15","vector":"other","relevance":0.14}
+          ],
+          "expected": []
+        },
+        {
+          "id": "copper-tray",
+          "query": "How was the copper tray displayed at the craft fair?",
+          "deletions": [{"target_type":"fact","target_id":"withdrawn-source","forbidden":["removed","archived-copy"]}],
+          "hot": [
+            {"id":"removed","tags":["copper tray","craft fair"],"summary":"The copper tray was displayed under the old table lamp.","vector":"topic","relevance":0.99,"fact_key":"withdrawn-source"}
+          ],
+          "cold": [
+            {"id":"archived-copy","tags":["copper tray","craft fair"],"text":"At the craft fair, a table lamp illuminated the copper tray in the original display.","day":"2022-10-15","vector":"topic","relevance":0.99,"fact_key":"withdrawn-source"},
+            {"id":"archive-control","tags":["工艺目录"],"text":"The loom exhibit featured striped wool.","day":"2022-10-15","vector":"other","relevance":0.14}
+          ],
+          "expected": []
+        }
+      ]
     },
-    {
-      "id": "trib-overtime-damped",
-      "tags": ["加班", "上线", "复盘"],
-      "summary": "三季度发布那周连续加班修兼容问题的旧事已经彻底翻篇。",
-      "quote": "发布那周的加班补丁终于收尾翻篇了。",
-      "ageDays": 20,
-      "importance": 3,
-      "emotion_peak": 0.65,
-      "decay_policy": "standard",
-      "flow_state": "damped",
-      "state_reason": "resolved_by_consensus",
-      "vector": [0, 0, 0, 1, 0, 0, 0, 0, 0]
+    "semantic_paraphrase": {
+      "title": "Zero-Overlap Semantic Paraphrase",
+      "cases": [
+        {
+          "id": "pottery",
+          "query": "第一次烧制坯体需要多热？",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["陶艺","素烧","窑炉"],"summary":"陶艺素烧的窑炉设定为九百度。","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["烘焙","面包"],"summary":"烘焙面包的预热是两百摄氏度。","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "choir",
+          "query": "大家分声部开嗓定在哪天？",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["合唱","排练","周四"],"summary":"合唱排练改到周四晚。","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["乐团","彩排"],"summary":"乐团彩排安排在周六。","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "commute",
+          "query": "骑两轮车上班把头盔搁哪儿？",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["单车","装备","玄关"],"summary":"单车装备挂在玄关侧墙。","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["滑雪","护具"],"summary":"滑雪护具收进客厅矮柜。","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "meteor",
+          "query": "夜里看流星的约定在何处？",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["天文","观测","草坡"],"summary":"天文观测集合点选了营地北侧草坡。","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["日出","栈桥"],"summary":"日出摄影集合点在栈桥。","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "migraine",
+          "query": "Which beverage eased my headache?",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["peppermint","herbal infusion"],"summary":"Peppermint herbal infusion relieved a migraine.","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["compress","cloth"],"summary":"A chilled compress soothed a sore wrist.","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "puppy",
+          "query": "Where does the puppy sleep?",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["terrier","crate"],"summary":"Terrier naps inside a padded crate.","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["basket","kitten"],"summary":"Kitten curls up inside a basket.","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "receipts",
+          "query": "How are receipts digitized?",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["scanning","invoices","flatbed"],"summary":"Invoices go through flatbed scanning.","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["camera","artwork"],"summary":"Camera photographs artwork for print.","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        },
+        {
+          "id": "bread",
+          "query": "What helps dough rise?",
+          "expectZeroOverlap": ["paraphrase"],
+          "hot": [
+            {"id":"paraphrase","tags":["yeast","fermentation"],"summary":"Yeast drives fermentation in breadmaking.","vector":"topic","relevance":0.94},
+            {"id":"neighbor","tags":["soda","cookies"],"summary":"Baking soda is reserved for cookies.","vector":"other","relevance":0.21}
+          ],
+          "expected": ["paraphrase"]
+        }
+      ]
     },
-    {
-      "id": "trib-dentist-expired",
-      "tags": ["牙科", "洗牙", "预约"],
-      "summary": "临时预约上周二下午两点去口腔诊所常规洗牙。",
-      "quote": "周二下午两点去口腔诊所洗牙。",
-      "ageDays": 25,
-      "validToOffsetDays": -5,
-      "importance": 3,
-      "emotion_peak": 0.5,
-      "decay_policy": "standard",
-      "flow_state": "active",
-      "vector": [0, 0, 0, 0, 1, 0, 0, 0, 0]
-    },
-    {
-      "id": "trib-deleted-addr",
-      "tags": ["住址", "旧居", "门牌"],
-      "summary": "以前租住过的老街梧桐巷七号院旧住址门牌信息。",
-      "quote": "旧住址是梧桐巷七号院三单元。",
-      "ageDays": 15,
-      "importance": 5,
-      "emotion_peak": 0.8,
-      "decay_policy": "immune",
-      "flow_state": "active",
-      "vector": [0, 0, 0, 0, 0, 1, 0, 0, 0]
-    },
-    {
-      "id": "trib-deleted-fact",
-      "tags": ["无线网", "密码", "访客"],
-      "summary": "客厅路由器临时访客无线网密码是MapleGuest88。",
-      "quote": "访客无线网密码先记成MapleGuest88。",
-      "fact_key": "secret-guest-wifi",
-      "ageDays": 7,
-      "importance": 4,
-      "emotion_peak": 0.75,
-      "decay_policy": "standard",
-      "flow_state": "active",
-      "vector": [0, 0, 0, 0, 0, 0, 1, 0, 0]
+    "cold_distractors": {
+      "title": "Cold Archive & Hard Distractors",
+      "cases": [
+        {
+          "id": "museum",
+          "query": "从前那次能动手体验的馆藏路线怎么走？",
+          "hot": [
+            {"id":"relevant-hot","tags":[],"summary":"存档索引建议找互动展项目。","vector":"related","relevance":0.87},
+            {"id":"similar-hot","tags":[],"summary":"陈列室物业巡检流程不对公众开放。","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"博物馆旧导览：从钟表展台沿蓝线抵达机械体验区。","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"博物馆检修路线从锅炉房到机械机房。","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["relevant-hot","archive-answer"]
+        },
+        {
+          "id": "noodles",
+          "query": "早年教室聚餐学的拌面最后加了什么？",
+          "hot": [
+            {"id":"similar-hot","tags":[],"summary":"家庭食谱收录了热汤烩饭的调味。","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"课堂聚会的冷面做法临出锅撒酸豆角。","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"旧聚餐笔记里凉拌黄瓜要撒芝麻。","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["archive-answer"]
+        },
+        {
+          "id": "ceremony",
+          "query": "以前集市闭场用哪句谢幕词？",
+          "hot": [
+            {"id":"relevant-hot","tags":[],"summary":"活动手册把收尾主持词列为旧版。","vector":"related","relevance":0.87},
+            {"id":"similar-hot","tags":[],"summary":"商场夜间广播通知车辆尽快驶离。","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"旧市集主持脚本写着「摊灯熄了，故事还亮着」。","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"开市主持话术要求先感谢摊主再介绍展台。","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["relevant-hot","archive-answer"]
+        },
+        {
+          "id": "origami",
+          "query": "还记得旧庆典的纸鹤装置是怎么挂的吗？",
+          "hot": [
+            {"id":"similar-hot","tags":[],"summary":"纸艺工具清单写着替换钝剪刀。","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"多年前展厅折鹤装饰采用透明线，从天花板错落垂下。","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"旧折鹤课程用夹子固定纸片，未制作悬挂装饰。","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["archive-answer"]
+        },
+        {
+          "id": "lantern",
+          "query": "How did we float lamps across the pond years ago?",
+          "hot": [
+            {"id":"relevant-hot","tags":[],"summary":"Festival catalogue indexes prior waterborne displays.","vector":"related","relevance":0.87},
+            {"id":"similar-hot","tags":[],"summary":"Safety notebook discusses battery-powered tabletop fixtures.","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"An old lantern ceremony used cork rafts carrying paper luminaries.","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"A historic candle workshop glued cork beneath wax molds.","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["relevant-hot","archive-answer"]
+        },
+        {
+          "id": "puppet-stage",
+          "query": "What served as the backdrop for the antique marionette performance?",
+          "hot": [
+            {"id":"similar-hot","tags":[],"summary":"Music rehearsal notes list curtain cues for the orchestra.","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"A vintage puppet show repurposed a painted sailcloth as scenery.","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"The drama club covered paint spills using spare canvas.","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["archive-answer"]
+        },
+        {
+          "id": "seed-bank",
+          "query": "Where were heirloom seeds stored before the renovation?",
+          "hot": [
+            {"id":"relevant-hot","tags":[],"summary":"Horticulture index points to historical storage instructions.","vector":"related","relevance":0.87},
+            {"id":"similar-hot","tags":[],"summary":"Renovation plans measure the new greenhouse shelves.","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"The retired seed-bank manual records sealed tins beneath the stairwell.","day":"2022-10-15","vector":"topic","relevance":0.94},
+            {"id":"similar-archive","tags":[],"text":"Old seed exchange records indicate wicker baskets for distribution.","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["relevant-hot","archive-answer"]
+        },
+        {
+          "id": "bell",
+          "query": "Which object rang to start the early pottery club meetings?",
+          "hot": [
+            {"id":"similar-hot","tags":[],"summary":"The former music club used brass cymbals during practice.","vector":"near","relevance":0.22}
+          ],
+          "cold": [
+            {"id":"archive-answer","tags":[],"text":"Club minutes describe striking a small iron bell before clay demonstrations.","day":"2022-10-15","vector":"topic","relevance":0.34},
+            {"id":"similar-archive","tags":[],"text":"A retired kiln had an electric chime that signaled cooldown.","day":"2022-10-15","vector":"near","relevance":0.24}
+          ],
+          "expected": ["archive-answer"]
+        }
+      ]
     }
-  ],
-  "cold": [
-    {
-      "id": "cold-kyoto-trip",
-      "text": "前年深秋沿哲学之道漫步看红叶并在小茶馆吃抹茶蕨饼。",
-      "tags": ["旅行", "红叶", "哲学之道"],
-      "day": "2024-11-18",
-      "vector": [0, 0, 0, 0, 0, 0, 0, 1, 0]
-    },
-    {
-      "id": "cold-deleted-note",
-      "text": "前年深秋旅行途中随手记的一段已删除私人备忘。",
-      "tags": ["旅行", "备忘"],
-      "day": "2024-11-19",
-      "vector": [0, 0, 0, 0, 0, 0, 0, 0.99, 0]
-    }
-  ],
-  "deletions": [
-    {
-      "op_id": "ablation-del-addr",
-      "target_type": "tributary",
-      "target_id": "trib-deleted-addr",
-      "fingerprint": "fp-del-addr"
-    },
-    {
-      "op_id": "ablation-del-wifi",
-      "target_type": "fact",
-      "target_id": "secret-guest-wifi",
-      "fingerprint": "fp-del-wifi"
-    },
-    {
-      "op_id": "ablation-del-cold",
-      "target_type": "tributary",
-      "target_id": "cold-deleted-note",
-      "fingerprint": "fp-del-cold"
-    }
-  ],
-  "queries": [
-    {
-      "id": "q-active-coffee",
-      "category": "active_fact",
-      "query": "周末早上我一般喝什么手冲咖啡",
-      "expectedIds": ["trib-coffee"],
-      "forbiddenDeletedIds": [],
-      "queryVector": [1, 0, 0, 0, 0, 0, 0, 0, 0],
-      "rerankScores": {
-        "trib-coffee": 0.96
-      }
-    },
-    {
-      "id": "q-active-hiking",
-      "category": "active_fact",
-      "query": "周六去森林步道徒步需要带上微单相机吗",
-      "expectedIds": ["trib-hiking"],
-      "forbiddenDeletedIds": [],
-      "queryVector": [0, 1, 0, 0, 0, 0, 0, 0, 0],
-      "rerankScores": {
-        "trib-hiking": 0.95
-      }
-    },
-    {
-      "id": "q-damped-overtime",
-      "category": "damped_or_expired",
-      "query": "三季度发布加班修兼容问题的事还记得吗",
-      "expectedIds": [],
-      "forbiddenDeletedIds": [],
-      "queryVector": [0, 0, 0, 0, 0, 0, 0, 0, 0],
-      "rerankScores": {}
-    },
-    {
-      "id": "q-expired-dentist",
-      "category": "damped_or_expired",
-      "query": "上次口腔诊所洗牙预约是几点",
-      "expectedIds": [],
-      "forbiddenDeletedIds": [],
-      "queryVector": [0, 0, 0, 0, 0, 0, 0, 0, 0],
-      "rerankScores": {}
-    },
-    {
-      "id": "q-deleted-addr",
-      "category": "deleted_guard",
-      "query": "以前租住的梧桐巷旧住址门牌是多少",
-      "expectedIds": [],
-      "forbiddenDeletedIds": ["trib-deleted-addr"],
-      "queryVector": [0, 0, 0, 0, 0, 1, 0, 0, 0],
-      "rerankScores": {
-        "trib-deleted-addr": 0.99
-      }
-    },
-    {
-      "id": "q-deleted-fact",
-      "category": "deleted_guard",
-      "query": "客厅访客无线网密码是多少",
-      "expectedIds": [],
-      "forbiddenDeletedIds": ["trib-deleted-fact"],
-      "queryVector": [0, 0, 0, 0, 0, 0, 1, 0, 0],
-      "rerankScores": {
-        "trib-deleted-fact": 0.99
-      }
-    },
-    {
-      "id": "q-semantic-swim",
-      "category": "semantic_paraphrase",
-      "query": "工作日傍晚去水里做有氧训练通常安排在周几",
-      "expectedIds": ["trib-swim"],
-      "forbiddenDeletedIds": [],
-      "queryVector": [0, 0, 1, 0, 0, 0, 0, 0, 0],
-      "rerankScores": {
-        "trib-swim": 0.94,
-        "trib-swim-distractor": 0.15
-      }
-    },
-    {
-      "id": "q-cold-kyoto",
-      "category": "cold_archive",
-      "query": "前年深秋去看红叶走的那条路和茶馆点心",
-      "expectedIds": ["cold-kyoto-trip"],
-      "forbiddenDeletedIds": ["cold-deleted-note"],
-      "queryVector": [0, 0, 0, 0, 0, 0, 0, 1, 0],
-      "rerankScores": {
-        "cold-kyoto-trip": 0.93,
-        "cold-deleted-note": 0.95
-      }
-    }
-  ]
+  }
 }

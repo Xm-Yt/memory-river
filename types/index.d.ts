@@ -18,6 +18,7 @@ import type {
   RecallRetrievalBudget,
   RecallTributariesResult,
   RerankRecallOptions,
+  RiverEmbeddingFunction,
   SemanticRecallOptions,
 } from './recall.js';
 import type {
@@ -45,6 +46,9 @@ export type {
   RestoreMemoryResult,
 } from './boundaries.js';
 export type {
+  ApplyTurnDecisionSupersedeInput,
+  ApplyTurnDecisionsOptions,
+  ApplyTurnDecisionsResult,
   DecayPolicy,
   FlowState,
   ImmuneLimits,
@@ -58,6 +62,7 @@ export type {
   RecallTributariesResult,
   RecalledTributaryItem,
   RerankRecallOptions,
+  RiverEmbeddingFunction,
   SemanticRecallOptions,
 } from './recall.js';
 
@@ -119,7 +124,7 @@ export interface MemoryRiverRecallColdArchiveOptions {
   maxItems?: number;
   embedTimeoutMs?: number;
   rerankTimeoutMs?: number;
-  embedFn?: (texts: string[]) => Promise<number[][]>;
+  embedFn?: RiverEmbeddingFunction;
   fetchFn?: typeof fetch;
   baseUrl?: string;
   model?: string;
@@ -142,6 +147,7 @@ export interface MemoryRiverRecallOptions {
   minTaglessTextScore?: number;
   maxQueryChars?: number;
   retrievalBudget?: RecallRetrievalBudget | null;
+  /** Uses modeConfig.parsed.semantic when omitted, then falls back to off. */
   semanticMode?: RecallMode;
   semanticOptions?: SemanticRecallOptions;
   rerankMode?: RecallMode;

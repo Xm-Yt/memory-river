@@ -34,17 +34,29 @@
       "default": "./src/river-recall.mjs"
     },
     "./cold-archive": "./src/river-cold-archive.mjs",
-    "./judge": "./src/river-judge.mjs",
+    "./judge": {
+      "types": "./types/judge.d.ts",
+      "default": "./src/river-judge.mjs"
+    },
     "./judge-llm": "./src/river-judge-llm.mjs",
-    "./ingest": "./src/river-ingest.mjs",
+    "./ingest": {
+      "types": "./types/ingest.d.ts",
+      "default": "./src/river-ingest.mjs"
+    },
     "./semantic": "./src/river-semantic.mjs",
     "./rerank": "./src/river-rerank.mjs",
-    "./policy": "./src/river-policy.mjs",
+    "./policy": {
+      "types": "./types/policy.d.ts",
+      "default": "./src/river-policy.mjs"
+    },
     "./deletions": {
       "types": "./types/deletions.d.ts",
       "default": "./src/river-deletions.mjs"
     },
-    "./write-sync": "./src/river-write-sync.mjs"
+    "./write-sync": {
+      "types": "./types/write-sync.d.ts",
+      "default": "./src/river-write-sync.mjs"
+    }
   },
   "scripts": {
     "quickstart": "node examples/quickstart.mjs",

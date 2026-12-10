@@ -1,10 +1,13 @@
 import type { DeletionIndex } from './deletions.js';
+import type { JudgeCallback, JudgeRiverTurnResult, LegacyJudgeCallback } from './judge.js';
 import type {
   RecallMode,
   RecallTributariesResult,
   RecalledTributaryItem,
   RerankRecallMetadata,
+  RiverEmbeddingFunction,
   SemanticRecallMetadata,
+  SemanticRecallOptions,
 } from './recall.js';
 import type { Tributary } from './store.js';
 
@@ -50,6 +53,7 @@ export interface RiverModeLookupOptions {
 }
 
 export interface RiverSemanticConfig {
+  /** Resolved from the mode file, then RIVER_SEMANTIC, then shadow. */
   semanticMode: RiverMode;
   timeoutMs?: number;
   tCos?: number;
@@ -59,6 +63,7 @@ export interface RiverSemanticConfig {
 }
 
 export interface RiverSupersedeConfig {
+  /** Resolved from the mode file, then RIVER_SUPERSEDE, then shadow. */
   supersedeMode: RiverMode;
 }
 
@@ -114,7 +119,7 @@ export interface ComposeRiverColdArchiveOptions {
   rerankThreshold?: number;
   maxItems?: number;
   rerankTimeoutMs?: number;
-  embedFn?: (texts: string[]) => Promise<number[][]>;
+  embedFn?: RiverEmbeddingFunction;
   fetchFn?: typeof fetch;
   apiKey?: string;
   env?: Record<string, string | undefined>;
@@ -147,7 +152,7 @@ export interface ComposeRiverOptions {
   nowMark?: string;
   coldArchiveOptions?: ComposeRiverColdArchiveOptions;
   retrievalDeadlineMs?: number;
-  hotSemanticOptions?: Record<string, unknown>;
+  hotSemanticOptions?: SemanticRecallOptions;
   momentsHelper?: Record<string, unknown> | null;
   skillTools?: Record<string, unknown> | null;
   reflectionEngine?: Record<string, unknown> | null;
@@ -215,7 +220,7 @@ export interface RunRiverPostTurnOptions {
   dataDir?: string;
   riverRoot?: string;
   modeFile?: string;
-  llmJudge?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  llmJudge?: JudgeCallback;
   allowAutoDamp?: boolean;
 }
 
@@ -230,7 +235,9 @@ export interface RunRiverPostTurnResult {
   auditFile?: string;
   decisionFile?: string;
   recallRes?: RecallTributariesResult;
-  judgeRes?: Record<string, unknown>;
+  judgeRes?: JudgeRiverTurnResult | (Pick<JudgeRiverTurnResult,
+    'wouldDamp' | 'wouldRecall' | 'rejected' | 'promoteCandidates' | 'notes'
+  > & { ok: true; dryRun: true; degraded: false; superseded?: never; wouldSupersede?: never });
 }
 
 export declare function isMemorySeekingQuery(text?: string): boolean;
@@ -295,4 +302,7 @@ export declare function composeRiver(options?: ComposeRiverOptions): Promise<Com
 
 export declare function runRiverPostTurn(
   options?: RunRiverPostTurnOptions,
+): Promise<RunRiverPostTurnResult>;
+export declare function runRiverPostTurn(
+  options: Omit<RunRiverPostTurnOptions, 'llmJudge'> & { llmJudge: LegacyJudgeCallback },
 ): Promise<RunRiverPostTurnResult>;

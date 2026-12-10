@@ -12,7 +12,7 @@ export interface ImmuneLimits {
 }
 
 export interface StateHistoryEvent {
-  from: FlowState | 'seed';
+  from: FlowState | 'seed' | 'ingest';
   to: FlowState;
   reason: string;
   operator: string;
@@ -30,6 +30,13 @@ export interface Tributary {
   fact_key?: string;
   fingerprint?: string | null;
   fact_fingerprint?: string | null;
+  ingest_date?: string;
+  ingest_turn_key?: string;
+  source_message_id?: string;
+  source_message_ids?: string[];
+  source_message_key?: string;
+  source_quote_start?: number;
+  source_quote_end?: number;
   occurred_at: number | string;
   occurred_date?: string;
   last_recalled_at: number | string | null;
@@ -41,9 +48,14 @@ export interface Tributary {
   decay_policy_set_at?: number;
   valid_to?: number | string | null;
   superseded_by?: string | null;
-  /** 新写入统一为数组；历史数据可能是单个字符串，读取时需双读兼容。 */
-  supersedes?: string[];
+  /** Current ingest and write-sync persist arrays. Legacy rows may contain a single ID. */
+  supersedes?: string[] | string;
   supersede_reason?: string;
+  reopens?: string;
+  valid_from?: number;
+  fact_text?: string;
+  op_id?: string;
+  write_turn_keys?: string[];
   merged_into?: string;
   flow_state: FlowState;
   state_reason: string;
@@ -65,6 +77,13 @@ export interface TributaryInput {
   factKey?: string;
   fingerprint?: string | null;
   fact_fingerprint?: string | null;
+  ingest_date?: string;
+  ingest_turn_key?: string;
+  source_message_id?: string;
+  source_message_ids?: string[];
+  source_message_key?: string;
+  source_quote_start?: number;
+  source_quote_end?: number;
   occurred_at?: number | string;
   occurred_date?: string;
   last_recalled_at?: number | string | null;
@@ -73,6 +92,15 @@ export interface TributaryInput {
   recall_count?: number;
   decay_policy?: DecayPolicy;
   valid_to?: number | string | null;
+  superseded_by?: string | null;
+  /** Use an array for new records. The store also accepts legacy snapshots. */
+  supersedes?: string[] | string;
+  supersede_reason?: string;
+  reopens?: string;
+  valid_from?: number;
+  fact_text?: string;
+  op_id?: string;
+  write_turn_keys?: string[];
   flow_state?: FlowState;
   state_reason?: string;
   state_history?: StateHistoryEvent[];

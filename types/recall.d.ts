@@ -130,6 +130,11 @@ export interface RecallRetrievalBudget {
   run<T>(fn: () => Promise<T>, fallback: T): Promise<T>;
 }
 
+export type RiverEmbeddingFunction = (
+  text: string,
+  options: { signal: AbortSignal },
+) => number[] | null | Promise<number[] | null>;
+
 export interface SemanticRecallOptions {
   cachePath?: string;
   cache?: unknown;
@@ -139,7 +144,7 @@ export interface SemanticRecallOptions {
   marginMin?: number;
   tFinal?: number;
   timeoutMs?: number;
-  embedFn?: (texts: string[]) => Promise<number[][]>;
+  embedFn?: RiverEmbeddingFunction;
   cosineFn?: (a: number[], b: number[]) => number;
 }
 
@@ -170,6 +175,7 @@ export interface RecallTributariesOptions {
   limit?: number;
   root?: string;
   retrievalBudget?: RecallRetrievalBudget | null;
+  /** Defaults to off for direct recallTributaries calls. */
   semanticMode?: RecallMode;
   semanticOptions?: SemanticRecallOptions;
   rerankMode?: RecallMode;

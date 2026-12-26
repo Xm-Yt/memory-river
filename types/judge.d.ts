@@ -1,3 +1,4 @@
+import type { DeletionIndex } from './deletions.js';
 import type { Tributary } from './store.js';
 
 export interface JudgeCandidate extends Partial<Pick<Tributary,
@@ -50,12 +51,14 @@ export interface JudgeVerificationOptions extends JudgeTurnText {
   eligibleItems?: JudgeCandidate[];
   includeDampSuggestions?: boolean;
   includeSupersedeSuggestions?: boolean;
+  shadowSupersede?: boolean;
 }
 
 export interface JudgeVerificationResult {
   verifiedDamped: JudgeDampDecision[];
   verifiedRecalled: JudgeRecallDecision[];
   verifiedSuperseded: JudgeSupersedeDecision[];
+  shadowSuperseded: JudgeSupersedeDecision[];
   rejected: JudgeRejection[];
 }
 
@@ -77,12 +80,17 @@ export interface JudgeRiverTurnOptions extends JudgeTurnText {
   recalledItems?: JudgeCandidate[];
   nowMs?: number;
   root?: string;
+  env?: Record<string, string | undefined>;
   llmJudge?: JudgeCallback;
   dryRun?: boolean;
   allowAutoDamp?: boolean;
   /** Defaults to false. Dry runs still report verified suggestions in wouldSupersede. */
   allowAutoSupersede?: boolean;
+  /** When true (and allowAutoSupersede is false), verified suggestions are reported in wouldSupersede without mutating state. */
+  shadowSupersede?: boolean;
   turnKey?: string;
+  deletionIndex?: DeletionIndex | null;
+  deletionRoot?: string;
 }
 
 export interface JudgeTributarySnapshot extends Partial<Tributary> {

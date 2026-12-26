@@ -14,16 +14,26 @@
  * 只改「怎么算」，不改任何记忆判据：谁会加载、先丢哪节、按什么截，都还在原处。
  */
 
-function positiveEnvInteger(name, fallback) {
-  const raw = process.env[name];
+function positiveEnvInteger(name, fallback, env = process.env) {
+  const raw = env?.[name];
   if (raw === undefined || String(raw).trim() === '') return fallback;
   const value = Number(raw);
   return Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
 }
 
-export const PAYLOAD_RESERVE_TOKENS = positiveEnvInteger('RIVER_PAYLOAD_RESERVE_TOKENS', 8000);
-export const OUTPUT_RESERVE_TOKENS = positiveEnvInteger('RIVER_OUTPUT_RESERVE_TOKENS', 16000);
-export const MIN_SECTION_BUDGET = 3000;       // 再紧也得给记忆留这么多，否则她等于失忆
+export const DEFAULT_PAYLOAD_RESERVE_TOKENS = 8000;
+export const DEFAULT_OUTPUT_RESERVE_TOKENS = 16000;
+export const PAYLOAD_RESERVE_TOKENS = DEFAULT_PAYLOAD_RESERVE_TOKENS;
+export const OUTPUT_RESERVE_TOKENS = DEFAULT_OUTPUT_RESERVE_TOKENS;
+export const MIN_SECTION_BUDGET = 3000;       // 再紧也得给记忆留这么多，否则等于失忆
+
+export function resolvePayloadReserveTokens(env = process.env) {
+  return positiveEnvInteger('RIVER_PAYLOAD_RESERVE_TOKENS', DEFAULT_PAYLOAD_RESERVE_TOKENS, env);
+}
+
+export function resolveOutputReserveTokens(env = process.env) {
+  return positiveEnvInteger('RIVER_OUTPUT_RESERVE_TOKENS', DEFAULT_OUTPUT_RESERVE_TOKENS, env);
+}
 
 /**
  * @param {object} o
@@ -32,16 +42,20 @@ export const MIN_SECTION_BUDGET = 3000;       // 再紧也得给记忆留这么�
  * @param {number} o.toolsTokens    工具定义本身占的 token
  * @param {number} o.outputTokens   这一轮留多少给输出
  * @param {number} o.reserve        这一句 + 工具结果的余量
+ * @param {Record<string, string | undefined>} o.env
  * @returns {{budget:number, room:number, boundBy:'cost'|'room'|'floor'}}
  */
 export function sectionBudget({
   costLimit = 14000,
   payloadLimit = 32000,
   toolsTokens = 0,
-  outputTokens = OUTPUT_RESERVE_TOKENS,
-  reserve = PAYLOAD_RESERVE_TOKENS,
+  outputTokens,
+  reserve,
+  env = process.env,
 } = {}) {
-  const room = Number(payloadLimit) - Number(toolsTokens) - Number(outputTokens) - Number(reserve);
+  const effectiveOutputTokens = outputTokens !== undefined ? outputTokens : resolveOutputReserveTokens(env);
+  const effectiveReserve = reserve !== undefined ? reserve : resolvePayloadReserveTokens(env);
+  const room = Number(payloadLimit) - Number(toolsTokens) - Number(effectiveOutputTokens) - Number(effectiveReserve);
   const raw = Math.min(Number(costLimit), room);
   if (!Number.isFinite(raw) || raw < MIN_SECTION_BUDGET) {
     return { budget: MIN_SECTION_BUDGET, room: Math.floor(room), boundBy: 'floor' };

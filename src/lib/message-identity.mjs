@@ -16,7 +16,7 @@ export function userTextWithoutGeneratedImageSuffix(row) {
     else if (text.startsWith(marker)) text = '';
   }
   if (attachments.some(item => item?.kind === 'image' || String(item?.mime ?? '').toLowerCase().startsWith('image/'))) {
-    const names = attachments.filter(item => item?.kind !== 'sticker').map(item => String(item?.name ?? '').replace(/[\r\n]/g, ' ').slice(0, 160));
+    const names = attachments.map(item => String(item?.name ?? '').replace(/[\r\n]/g, ' ').slice(0, 160));
     const prefix = `\n（附件：${names.join('、')}｜`;
     const index = text.lastIndexOf(prefix);
     if (index >= 0 && text.endsWith('）')) {

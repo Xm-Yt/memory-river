@@ -33,18 +33,30 @@
       "types": "./types/recall.d.ts",
       "default": "./src/river-recall.mjs"
     },
-    "./cold-archive": "./src/river-cold-archive.mjs",
+    "./cold-archive": {
+      "types": "./types/cold-archive.d.ts",
+      "default": "./src/river-cold-archive.mjs"
+    },
     "./judge": {
       "types": "./types/judge.d.ts",
       "default": "./src/river-judge.mjs"
     },
-    "./judge-llm": "./src/river-judge-llm.mjs",
+    "./judge-llm": {
+      "types": "./types/judge-llm.d.ts",
+      "default": "./src/river-judge-llm.mjs"
+    },
     "./ingest": {
       "types": "./types/ingest.d.ts",
       "default": "./src/river-ingest.mjs"
     },
-    "./semantic": "./src/river-semantic.mjs",
-    "./rerank": "./src/river-rerank.mjs",
+    "./semantic": {
+      "types": "./types/semantic.d.ts",
+      "default": "./src/river-semantic.mjs"
+    },
+    "./rerank": {
+      "types": "./types/rerank.d.ts",
+      "default": "./src/river-rerank.mjs"
+    },
     "./policy": {
       "types": "./types/policy.d.ts",
       "default": "./src/river-policy.mjs"

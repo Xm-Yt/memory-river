@@ -19,6 +19,7 @@ import { createRiverStore } from './river-store.mjs';
 export const BOUNDARY_ERROR_CODES = Object.freeze({
   INVALID_INPUT: 'INVALID_INPUT',
   NOT_FOUND: 'NOT_FOUND',
+  CONVERSATION_MISMATCH: 'CONVERSATION_MISMATCH',
   DELETED_IN_LEDGER: 'DELETED_IN_LEDGER',
   DELETION_LEDGER_UNAVAILABLE: 'DELETION_LEDGER_UNAVAILABLE',
   INVALID_STATE: 'INVALID_STATE',
@@ -85,8 +86,22 @@ export async function forgetMemory({
 
   const { activeStore, resolvedRoot } = resolveTargetStore({ root, store, immuneLimits });
   const existing = targetType === 'tributary' ? await activeStore.getTributary(targetId) : null;
-  const resolvedConv = String(conversation ?? existing?.conversation ?? '').trim();
-  if (!resolvedConv) {
+  const explicitConv = conversation !== undefined && conversation !== null ? String(conversation).trim() : '';
+  const existingConv = existing ? String(existing.conversation ?? '').trim() : '';
+  const resolvedConv = explicitConv || existingConv;
+  if (existing && explicitConv && existingConv !== resolvedConv) {
+    return {
+      ok: false,
+      action: 'forget',
+      targetType,
+      targetId,
+      conversation: resolvedConv,
+      errorCode: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+      error: `Tributary ${targetId} belongs to conversation ${existingConv || '(empty)'}, not ${resolvedConv}`,
+    };
+  }
+  const ledgerConv = existing ? existingConv : resolvedConv;
+  if (!ledgerConv) {
     return {
       ok: false,
       action: 'forget',
@@ -102,17 +117,17 @@ export async function forgetMemory({
       action: 'forget',
       targetType,
       targetId,
-      conversation: resolvedConv,
+      conversation: ledgerConv,
       errorCode: ledgerLoad.errorCode,
       error: ledgerLoad.error,
     };
   }
   const index = ledgerLoad.index;
   const cleanOpId = String(opId ?? '').trim();
-  const effectiveOpId = cleanOpId || `forget:${resolvedConv}:${targetType}:${targetId}`;
+  const effectiveOpId = cleanOpId || `forget:${ledgerConv}:${targetType}:${targetId}`;
 
   const alreadyDeleted = isDeleted(index, {
-    conversation: resolvedConv,
+    conversation: ledgerConv,
     target_type: targetType,
     target_id: targetId,
   }) || Boolean(cleanOpId && index.byOpId.has(cleanOpId));
@@ -124,7 +139,7 @@ export async function forgetMemory({
   const cleanReason = String(reason ?? '').trim();
   const ledgerEntry = await appendDeletion({
     op_id: effectiveOpId,
-    conversation: resolvedConv,
+    conversation: ledgerConv,
     target_type: targetType,
     target_id: targetId,
     fingerprint: effectiveFingerprint,
@@ -139,11 +154,11 @@ export async function forgetMemory({
     });
   } else if (targetType === 'fact' || targetType === 'message') {
     const latestLoad = await safeLoadDeletionIndex(resolvedRoot);
-    const activeRows = await activeStore.listActiveTributaries({ conversation: resolvedConv });
+    const activeRows = await activeStore.listActiveTributaries({ conversation: ledgerConv });
     for (const row of activeRows) {
       const matchedFact = targetType === 'fact'
         && normalizeRiverFactKey(row.fact_key ?? row.factKey ?? '') === targetId;
-      const matchedByIndex = latestLoad.ok && isTributaryDeleted(latestLoad.index, row, { conversation: resolvedConv });
+      const matchedByIndex = latestLoad.ok && isTributaryDeleted(latestLoad.index, row, { conversation: ledgerConv });
       if (matchedFact || matchedByIndex) {
         await activeStore.dampTributary(row.id, dampReason, nowMs, {
           operator: 'user-forget',
@@ -158,7 +173,7 @@ export async function forgetMemory({
     action: 'forget',
     targetType,
     targetId,
-    conversation: resolvedConv,
+    conversation: ledgerConv,
     alreadyDeleted,
     ledgerEntry,
   };
@@ -188,7 +203,19 @@ export async function quietMemory({
 
   const { activeStore, resolvedRoot } = resolveTargetStore({ root, store, immuneLimits });
   const existing = await activeStore.getTributary(cleanId);
-  const resolvedConv = String(conversation ?? existing?.conversation ?? '').trim();
+  const explicitConv = conversation !== undefined && conversation !== null ? String(conversation).trim() : '';
+  const existingConv = existing ? String(existing.conversation ?? '').trim() : '';
+  const resolvedConv = explicitConv || existingConv;
+
+  if (existing && explicitConv && existingConv !== resolvedConv) {
+    return {
+      ok: false,
+      action: 'quiet',
+      id: cleanId,
+      errorCode: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+      error: `Tributary ${cleanId} belongs to conversation ${existingConv || '(empty)'}, not ${resolvedConv}`,
+    };
+  }
 
   const ledgerLoad = await safeLoadDeletionIndex(resolvedRoot);
   if (!ledgerLoad.ok) {
@@ -201,10 +228,11 @@ export async function quietMemory({
     };
   }
   const index = ledgerLoad.index;
+  const ledgerConv = existing ? existingConv : resolvedConv;
 
-  if (resolvedConv && (
-    isDeleted(index, { conversation: resolvedConv, target_type: 'tributary', target_id: cleanId })
-    || (existing && isTributaryDeleted(index, existing, { conversation: resolvedConv }))
+  if (ledgerConv && (
+    isDeleted(index, { conversation: ledgerConv, target_type: 'tributary', target_id: cleanId })
+    || (existing && isTributaryDeleted(index, existing, { conversation: ledgerConv }))
   )) {
     return {
       ok: false,
@@ -284,7 +312,19 @@ export async function restoreMemory({
 
   const { activeStore, resolvedRoot } = resolveTargetStore({ root, store, immuneLimits });
   const existing = await activeStore.getTributary(cleanId);
-  const resolvedConv = String(conversation ?? existing?.conversation ?? '').trim();
+  const explicitConv = conversation !== undefined && conversation !== null ? String(conversation).trim() : '';
+  const existingConv = existing ? String(existing.conversation ?? '').trim() : '';
+  const resolvedConv = explicitConv || existingConv;
+
+  if (existing && explicitConv && existingConv !== resolvedConv) {
+    return {
+      ok: false,
+      action: 'restore',
+      id: cleanId,
+      errorCode: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+      error: `Tributary ${cleanId} belongs to conversation ${existingConv || '(empty)'}, not ${resolvedConv}`,
+    };
+  }
 
   const ledgerLoad = await safeLoadDeletionIndex(resolvedRoot);
   if (!ledgerLoad.ok) {
@@ -297,10 +337,11 @@ export async function restoreMemory({
     };
   }
   const index = ledgerLoad.index;
+  const ledgerConv = existing ? existingConv : resolvedConv;
 
-  if (resolvedConv && (
-    isDeleted(index, { conversation: resolvedConv, target_type: 'tributary', target_id: cleanId })
-    || (existing && isTributaryDeleted(index, existing, { conversation: resolvedConv }))
+  if (ledgerConv && (
+    isDeleted(index, { conversation: ledgerConv, target_type: 'tributary', target_id: cleanId })
+    || (existing && isTributaryDeleted(index, existing, { conversation: ledgerConv }))
   )) {
     return {
       ok: false,

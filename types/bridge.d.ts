@@ -12,6 +12,7 @@ import type {
 import type { Tributary } from './store.js';
 
 export declare const VALID_RIVER_MODES: Set<RiverMode>;
+export declare const MAX_RECENT_WINDOW_ANCHORS: number;
 export declare const RECENT_CHAR_BUDGET: number;
 export declare const RECENT_CHAR_LOW_WATER: number;
 export declare const RECENT_CHAR_HIGH_WATER: number;
@@ -125,6 +126,66 @@ export interface ComposeRiverColdArchiveOptions {
   env?: Record<string, string | undefined>;
 }
 
+export type ComposeRiverSectionPlacement = 'before-recent' | 'prefix' | 'after-recent' | 'dynamic' | 'after-recall';
+
+export interface ComposeRiverSection {
+  name: string;
+  body: string;
+  chars?: number;
+  trimable?: boolean;
+  priority?: number;
+  placement?: ComposeRiverSectionPlacement;
+  heading?: string;
+  rows?: Array<Record<string, unknown>>;
+  reflectionRules?: unknown[];
+  [key: string]: unknown;
+}
+
+export interface ComposeRiverSectionProviderContext {
+  conversation: string;
+  isOwner: boolean;
+  isDesktop: boolean;
+  slug: string;
+  text: string;
+  sceneText: string;
+  blind: boolean;
+  probe: boolean;
+  nowMs: number;
+  dataDir: string;
+  personaDir: string;
+  memoryRoot: string;
+  riverRoot: string;
+  modeConfig: RiverModeConfig;
+  historyItems: Array<Record<string, unknown>>;
+  currentAttachments: ComposeRiverAttachment[];
+  currentMessageIds: string[];
+  deletionIndex: DeletionIndex | null;
+  retrievalBudget: unknown;
+  env: Record<string, string | undefined>;
+}
+
+export type ComposeRiverSectionProviderResult =
+  | ComposeRiverSection
+  | ComposeRiverSection[]
+  | null
+  | undefined
+  | false;
+
+export type ComposeRiverSectionProviderFn = (
+  context: ComposeRiverSectionProviderContext,
+) => ComposeRiverSectionProviderResult | Promise<ComposeRiverSectionProviderResult>;
+
+export interface ComposeRiverSectionProviderObject {
+  name?: string;
+  placement?: ComposeRiverSectionPlacement;
+  priority?: number;
+  provide: ComposeRiverSectionProviderFn;
+}
+
+export type ComposeRiverSectionProvider =
+  | ComposeRiverSectionProviderFn
+  | ComposeRiverSectionProviderObject;
+
 export interface ComposeRiverOptions {
   conversation?: string;
   isOwner?: boolean;
@@ -133,7 +194,6 @@ export interface ComposeRiverOptions {
   blind?: boolean;
   probe?: boolean;
   currentAttachments?: ComposeRiverAttachment[];
-  currentSticker?: { file?: string; name?: string } | null;
   currentMessageIds?: string[];
   nowMs?: number;
   dataDir?: string;
@@ -143,8 +203,6 @@ export interface ComposeRiverOptions {
   modeFile?: string;
   modeConfig?: RiverModeConfig;
   store?: ComposeRiverHistoryStore;
-  loadStickerCatalog?: (limit: number, text: string) => Promise<{ total: number; lines?: string[]; more: number } | null>;
-  readStickerSettings?: () => { selectionPrompt?: string };
   logUsage?: (composed: ComposeRiverResult) => Promise<void> | void;
   toolsTokens?: number;
   inputBudgetTokens?: number;
@@ -153,9 +211,10 @@ export interface ComposeRiverOptions {
   coldArchiveOptions?: ComposeRiverColdArchiveOptions;
   retrievalDeadlineMs?: number;
   hotSemanticOptions?: SemanticRecallOptions;
-  momentsHelper?: Record<string, unknown> | null;
-  skillTools?: Record<string, unknown> | null;
-  reflectionEngine?: Record<string, unknown> | null;
+  sectionProviders?: ComposeRiverSectionProvider[];
+  historyFilter?: ((items: Array<Record<string, unknown>>) => Array<Record<string, unknown>>) | null;
+  speakerFor?: ((conversation: string, row: Record<string, unknown>, isOwner?: boolean) => string) | null;
+  env?: Record<string, string | undefined>;
 }
 
 export interface ComposeRiverResult {
@@ -220,8 +279,10 @@ export interface RunRiverPostTurnOptions {
   dataDir?: string;
   riverRoot?: string;
   modeFile?: string;
+  env?: Record<string, string | undefined>;
   llmJudge?: JudgeCallback;
   allowAutoDamp?: boolean;
+  allowAutoSupersede?: boolean;
 }
 
 export interface RunRiverPostTurnResult {
@@ -236,17 +297,27 @@ export interface RunRiverPostTurnResult {
   decisionFile?: string;
   recallRes?: RecallTributariesResult;
   judgeRes?: JudgeRiverTurnResult | (Pick<JudgeRiverTurnResult,
-    'wouldDamp' | 'wouldRecall' | 'rejected' | 'promoteCandidates' | 'notes'
-  > & { ok: true; dryRun: true; degraded: false; superseded?: never; wouldSupersede?: never });
+    'wouldDamp' | 'wouldRecall' | 'wouldSupersede' | 'rejected' | 'promoteCandidates' | 'notes'
+  > & { ok: true; dryRun: true; degraded: false; superseded?: never });
 }
 
 export declare function isMemorySeekingQuery(text?: string): boolean;
 
 export declare function resetRecentWindowAnchors(): void;
 
+export declare function resolveSectionProviders(
+  sectionProviders: ComposeRiverSectionProvider[] | undefined,
+  context: ComposeRiverSectionProviderContext,
+): Promise<{
+  'before-recent': ComposeRiverSection[];
+  'after-recent': ComposeRiverSection[];
+  'after-recall': ComposeRiverSection[];
+}>;
+
 export declare function readRiverModeConfig(options?: {
   dataDir?: string;
   modeFile?: string;
+  env?: Record<string, string | undefined>;
 }): RiverModeConfig;
 
 export declare function getRiverMode(options?: RiverModeLookupOptions): RiverMode;
@@ -278,6 +349,7 @@ export declare function ensureRiverInitialized(
   options?: {
     seedsPath?: string;
     dataDir?: string;
+    env?: Record<string, string | undefined>;
   },
 ): Promise<EnsureRiverInitializedResult>;
 
@@ -286,6 +358,7 @@ export declare function initializeRiverAtStartup(options?: {
   root?: string;
   modeFile?: string;
   seedsPath?: string;
+  env?: Record<string, string | undefined>;
 }): Promise<EnsureRiverInitializedResult | { initialized: false; reason: 'mode_off' }>;
 
 export declare function readTodayTopTributaries(options: {

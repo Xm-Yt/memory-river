@@ -11,6 +11,13 @@ const SCAN_FILES = ['README.md', 'CHANGELOG.md', '.env.example'];
 const SKIP_DIRS = new Set(['.git', 'node_modules']);
 const SELF_REL_PATH = 'scripts/sanitize-check.mjs';
 
+const FORBIDDEN_PATHS = [
+  {
+    name: 'private-companion-file',
+    regex: /^src\/lib\/(?:voice-lab|study-history-filter|knowledge-card-index)\.mjs$/i,
+  },
+];
+
 const RULES = [
   {
     name: 'private-drive-path',
@@ -31,6 +38,30 @@ const RULES = [
   {
     name: 'private-legacy-ident',
     regex: /qq-memory|zayuapi/i,
+  },
+  {
+    name: 'private-companion-module',
+    regex: /voice-lab|VOICE-LAB|study-history-filter|knowledge-card-index|card-index\.jsonl/i,
+  },
+  {
+    name: 'private-companion-sticker',
+    regex: /loadStickerCatalog|readStickerSettings|currentSticker|\[\[图片:|表情包/,
+  },
+  {
+    name: 'private-companion-rvc-song',
+    regex: /RIVER_SONG_DIR|vocals\.wav|\[\[唱:|(?<![A-Za-z0-9_])RVC(?![A-Za-z0-9_])/,
+  },
+  {
+    name: 'private-companion-journal-conventions',
+    regex: /TOOLS-CONVENTIONS\.md|write_journal|journal-nudge-/i,
+  },
+  {
+    name: 'private-companion-kb-cards',
+    regex: /30-卡片|loadKnowledgePointers|search_local_knowledge|我的手艺本|momentsHelper|skillTools|reflectionEngine|paint-result/,
+  },
+  {
+    name: 'private-judge-dialog-leak',
+    regex: /约是我定的，破了就是破了|给你放半个小时假|行，我放风去了/,
   },
   {
     name: 'api-key-openai-like',
@@ -86,12 +117,23 @@ function collectFiles() {
 }
 
 function scanFile({ full, rel }) {
+  const hits = [];
+  for (const rule of FORBIDDEN_PATHS) {
+    if (rule.regex.test(rel)) {
+      hits.push({
+        file: rel,
+        line: 1,
+        rule: rule.name,
+        snippet: `Forbidden private companion file in OSS core: ${rel}`,
+      });
+    }
+  }
+
   const buf = readFileSync(full);
-  if (buf.includes(0)) return [];
+  if (buf.includes(0)) return hits;
 
   const text = buf.toString('utf8');
   const lines = text.split(/\r?\n/);
-  const hits = [];
 
   for (let i = 0; i < lines.length; i += 1) {
     const lineText = lines[i];

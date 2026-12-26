@@ -232,3 +232,99 @@ test('forgetMemory supports messageId and factKey targets and blocks restore of 
   assert.equal(fMsg.targetType, 'message');
   assert.equal((await store.getTributary('trib-msg-child')).flow_state, 'damped');
 });
+
+test('forgetMemory, quietMemory, and restoreMemory reject cross-conversation bypass and always check existing.conversation', async (t) => {
+  const root = await tempRoot(t);
+  const store = createRiverStore({ root });
+  const convA = 'private:alice';
+  const convB = 'private:bob';
+  const nowMs = Date.UTC(2026, 11, 6, 13, 0, 0);
+
+  await store.upsertTributary({
+    id: 'trib-cross-1',
+    conversation: convA,
+    tags: ['咖啡'],
+    summary: 'Alice 只喝手冲耶加雪菲',
+    quote: '只喝手冲耶加雪菲',
+    occurred_at: nowMs - 3_600_000,
+    importance: 4,
+    emotion_peak: 0.75,
+    flow_state: 'active',
+  });
+
+  // 1. Cross-conversation forgetMemory must fail with CONVERSATION_MISMATCH
+  const badForget = await forgetMemory({
+    root,
+    store,
+    id: 'trib-cross-1',
+    conversation: convB,
+    reason: 'cross-conv attempt',
+    nowMs,
+  });
+  assert.equal(badForget.ok, false);
+  assert.equal(badForget.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+  assert.equal((await store.getTributary('trib-cross-1')).flow_state, 'active');
+  assert.equal((await verifyDeletionLedger({ root, readOnly: true })).count, 0);
+
+  // 2. Cross-conversation quietMemory must fail with CONVERSATION_MISMATCH
+  const badQuiet = await quietMemory({
+    root,
+    store,
+    id: 'trib-cross-1',
+    conversation: convB,
+    nowMs: nowMs + 1000,
+  });
+  assert.equal(badQuiet.ok, false);
+  assert.equal(badQuiet.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+  assert.equal((await store.getTributary('trib-cross-1')).flow_state, 'active');
+
+  // Quiet properly under convA, then try cross-conversation restoreMemory
+  const okQuiet = await quietMemory({ root, store, id: 'trib-cross-1', conversation: convA, nowMs: nowMs + 2000 });
+  assert.equal(okQuiet.ok, true);
+
+  // 3. Cross-conversation restoreMemory must fail with CONVERSATION_MISMATCH
+  const badRestore = await restoreMemory({
+    root,
+    store,
+    id: 'trib-cross-1',
+    conversation: convB,
+    nowMs: nowMs + 3000,
+  });
+  assert.equal(badRestore.ok, false);
+  assert.equal(badRestore.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+  assert.equal((await store.getTributary('trib-cross-1')).flow_state, 'damped');
+
+  // Hard-delete under convA, then verify cross-conv restore/quiet cannot bypass deletion ledger
+  const okForget = await forgetMemory({ root, store, id: 'trib-cross-1', conversation: convA, nowMs: nowMs + 4000 });
+  assert.equal(okForget.ok, true);
+
+  const bypassRestore = await restoreMemory({
+    root,
+    store,
+    id: 'trib-cross-1',
+    conversation: convB,
+    nowMs: nowMs + 5000,
+  });
+  assert.equal(bypassRestore.ok, false);
+  assert.equal(bypassRestore.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+
+  const bypassQuiet = await quietMemory({
+    root,
+    store,
+    id: 'trib-cross-1',
+    conversation: convB,
+    nowMs: nowMs + 5500,
+  });
+  assert.equal(bypassQuiet.ok, false);
+  assert.equal(bypassQuiet.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+
+  // Without explicit conversation, restoreMemory still checks existing.conversation (convA) and returns DELETED_IN_LEDGER
+  const implicitRestore = await restoreMemory({
+    root,
+    store,
+    id: 'trib-cross-1',
+    nowMs: nowMs + 6000,
+  });
+  assert.equal(implicitRestore.ok, false);
+  assert.equal(implicitRestore.errorCode, BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER);
+});

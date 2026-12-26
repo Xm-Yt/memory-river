@@ -6,18 +6,20 @@
  *      默认返回 'off'，仅接受 'off' | 'shadow' | 'active'。
  *   2. ensureRiverInitialized(root)：幂等初始化——若 root/river-state.jsonl 不存在，自动从 river-seeds.json
  *      写入 18 条初始支流（保留 damped 状态与 state_reason），重复调用绝不重复写。
- *   3. composeRiver(...)：纯净拼装（MAIN-RIVER.md + 按需附件/系统事件/唱歌/工具约定 + 眼前这个人 + 表情包目录 +
- *      近几轮原文与时间锚 + recallTributaries 命中支流 + 当前时间与 NOW_MARK），返回结构 100% 兼容旧 compose()。
+ *   3. composeRiver(...)：核心上下文组合（MAIN-RIVER.md + 眼前身份 + 今日置顶 + 近几轮原文与时间锚 +
+ *      recallTributaries 命中支流 + 冷档案按需兜底 + 附件/系统事件 + 当前时间与 NOW_MARK）+
+ *      可插拔 sectionProviders 扩展点，返回结构 100% 兼容旧 compose()。
  *   4. runRiverPostTurn(...)：全程 try/catch 兜底绝不抛错影响主对话。
  *      - off：直接返回；
  *      - shadow：强制 dryRun: true，调用 recallTributaries + judgeRiverTurn({ dryRun: true, llmJudge })，
  *        仅追加一行审计 JSON 至 <riverRoot>/shadow-audit.jsonl；
- *      - active：若本轮 composed.river?.items?.length > 0，调用 judgeRiverTurn({ dryRun: false, turnKey, llmJudge })
+ *      - active：若本轮 composed.river?.items?.length > 0，接入 getRiverSupersedeConfig 并调用
+ *        judgeRiverTurn({ dryRun: false, turnKey, llmJudge, allowAutoDamp, allowAutoSupersede })
  *        更新 river-state.jsonl，并追加一行决策流水至 <riverRoot>/turn-decisions.jsonl。
  */
 import { incomingLedgerId } from './lib/message-identity.mjs';
 import { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { createRiverStore, enqueueWrite } from './river-store.mjs';
@@ -48,25 +50,35 @@ import { budgetRiverSections } from './river-context-budget.mjs';
 import { anchorLine, readLastSpokeAt, timeAnchorEnabled } from './lib/time-anchor.mjs';
 import { lastStretch as lastStretchOf, lastStretchNote } from './lib/last-stretch.mjs';
 import { attachMessageSpans, contextProvenance, messageRef } from './lib/context-provenance.mjs';
-import { filterStudyHistoryItems } from './lib/study-history-filter.mjs';
 import { readSystemEvents } from './lib/system-events.mjs';
-import { sectionBudget, OUTPUT_RESERVE_TOKENS } from './lib/budget-room.mjs';
-import { readLab, renderLab } from './lib/voice-lab.mjs';
-import { loadKnowledgePointers } from './lib/knowledge-card-index.mjs';
+import {
+  resolveOutputReserveTokens,
+  resolvePayloadReserveTokens,
+  sectionBudget,
+} from './lib/budget-room.mjs';
+import { LruMap } from './lib/lru-map.mjs';
 import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 
 export const VALID_RIVER_MODES = new Set(['off', 'shadow', 'active']);
-const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
-const DEFAULT_ASSISTANT_NAME = process.env.RIVER_ASSISTANT_NAME || 'Assistant';
-const DEFAULT_USER_NAME = process.env.RIVER_USER_NAME || 'User';
+export const MAX_RECENT_WINDOW_ANCHORS = 512;
 const DEFAULT_NOW_MARK = '\n\n<!-- 上面是我的底子，下面是这一句 -->\n\n';
 export const RECENT_CHAR_BUDGET = 2500;
 export const RECENT_CHAR_LOW_WATER = 1800;
 export const RECENT_CHAR_HIGH_WATER = 3200;
-const TOOLS_CONVENTION_CUE =
-  /写日记|日记|派活|派发|布置任务|小弟|子会话|父对话|delegate|write_journal|dsh/i;
 const MEMORY_SEEKING_CUE =
   /还记得|记不记得|记得吗|上次|上回|之前说|以前|什么时候|我喜欢|我讨厌|忘了吗|忘了没|提过|说过吗|答应过|约好|那次|那件事|哪天|几号|多久前/u;
+
+function resolveDefaultDataDir(env = process.env) {
+  return env?.RIVER_DATA_DIR || join(process.cwd(), 'data');
+}
+
+function resolveDefaultAssistantName(env = process.env) {
+  return env?.RIVER_ASSISTANT_NAME || 'Assistant';
+}
+
+function resolveDefaultUserName(env = process.env) {
+  return env?.RIVER_USER_NAME || 'User';
+}
 
 export function isMemorySeekingQuery(text = '') {
   const trimmed = String(text ?? '').trim();
@@ -82,7 +94,7 @@ export function isMemorySeekingQuery(text = '') {
  *   - 当首次建锚或超过 RECENT_CHAR_HIGH_WATER (3200) 时，从末尾往前收缩到 <= RECENT_CHAR_LOW_WATER (1800)，
  *     更新起始锚点，从而把“每轮逐条踢最老 1 条（每轮全量缓存失效）”改为“每 ~10-15 轮分批滑动一次”。
  */
-const recentWindowAnchors = new Map();
+const recentWindowAnchors = new LruMap(MAX_RECENT_WINDOW_ANCHORS);
 
 function recentAnchorKeyOf(ref, index, line) {
   if (ref?.messageId) return `id:${ref.messageId}`;
@@ -126,8 +138,9 @@ export function resetRecentWindowAnchors() {
 /**
  * 1a. 单次读取并解析 river-mode.json（供同轮复用，避免多路重复同步 IO；直接调用子函数仍实时读盘）。
  */
-export function readRiverModeConfig({ dataDir = DEFAULT_DATA_DIR, modeFile } = {}) {
-  const file = modeFile || join(dataDir, 'memoryd', 'river-mode.json');
+export function readRiverModeConfig({ dataDir, modeFile, env = process.env } = {}) {
+  const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
+  const file = modeFile || join(resolvedDataDir, 'memoryd', 'river-mode.json');
   let parsed = null;
   try {
     if (existsSync(file)) {
@@ -146,8 +159,8 @@ export function readRiverModeConfig({ dataDir = DEFAULT_DATA_DIR, modeFile } = {
  * 1. 读取当前记忆长河运行档位：'off' | 'shadow' | 'active'（默认 'off'）。
  *    优先级：river-mode.json > process.env.RIVER_MODE > 'off'。
  */
-export function getRiverMode({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
-  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
+export function getRiverMode({ dataDir, modeFile, modeConfig, env = process.env } = {}) {
+  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile, env }).parsed;
   const fileMode = String(parsed?.mode ?? '').trim().toLowerCase();
   if (VALID_RIVER_MODES.has(fileMode)) {
     return fileMode;
@@ -164,8 +177,8 @@ export function getRiverMode({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig,
  * 1b. 读取语义召回独立开关：'off' | 'shadow' | 'active'（默认 'shadow'）。
  *     优先级：river-mode.json.semantic > process.env.RIVER_SEMANTIC > 'shadow'。
  */
-export function getRiverSemanticConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
-  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
+export function getRiverSemanticConfig({ dataDir, modeFile, modeConfig, env = process.env } = {}) {
+  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile, env }).parsed;
   let semantic = '';
   let timeoutMs;
   let tCos;
@@ -211,8 +224,8 @@ export function getRiverSemanticConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, m
  * 1c. 读取云端轻量 Rerank 精排独立开关：'off' | 'shadow' | 'active'（默认 'off'）。
  *     优先级：river-mode.json.rerank > process.env.RIVER_RERANK > 'off'。
  */
-export function getRiverRerankConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
-  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
+export function getRiverRerankConfig({ dataDir, modeFile, modeConfig, env = process.env } = {}) {
+  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile, env }).parsed;
   let rerank = '';
   let threshold;
   let timeoutMs;
@@ -252,8 +265,8 @@ export function getRiverRerankConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, mod
 /**
  * 1d. 读取去噪冷档案按需兜底独立开关：'off' | 'shadow' | 'active'（默认 'off'）。
  */
-export function getRiverColdArchiveConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
-  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
+export function getRiverColdArchiveConfig({ dataDir, modeFile, modeConfig, env = process.env } = {}) {
+  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile, env }).parsed;
   let cold = '';
   let preCos;
   let topK;
@@ -300,8 +313,8 @@ export function getRiverColdArchiveConfig({ dataDir = DEFAULT_DATA_DIR, modeFile
  *     无相关性护栏（安全复审第 1 项），真实模型误填率未测量前只旁观记录
  *     would-supersede 审计（supersede-shadow-audit.jsonl），不真正失效旧记忆。
  */
-export function getRiverSupersedeConfig({ dataDir = DEFAULT_DATA_DIR, modeFile, modeConfig, env = process.env } = {}) {
-  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile }).parsed;
+export function getRiverSupersedeConfig({ dataDir, modeFile, modeConfig, env = process.env } = {}) {
+  const parsed = modeConfig !== undefined ? modeConfig?.parsed : readRiverModeConfig({ dataDir, modeFile, env }).parsed;
   let supersede = '';
   if (parsed) {
     const fileSupersede = String(parsed?.supersede ?? '').trim().toLowerCase();
@@ -322,19 +335,20 @@ function maybeWarmupSemanticOnce(semanticMode) {
 }
 
 /** 解析生产或沙盒下的 river 目录 */
-export function resolveProductionRiverRoot({ root, dataDir = DEFAULT_DATA_DIR, env = process.env } = {}) {
+export function resolveProductionRiverRoot({ root, dataDir, env = process.env } = {}) {
   if (root && String(root).trim()) return String(root).trim();
   const envRoot = String(env?.RIVER_ROOT ?? '').trim();
   if (envRoot) return envRoot;
-  return join(dataDir, 'memory', 'river');
+  return join(dataDir ?? resolveDefaultDataDir(env), 'memory', 'river');
 }
 
 /**
  * 2. 幂等初始化：若 root/river-state.jsonl 不存在，自动从 river-seeds.json 导入 18 条初始支流
  *    （完整保留 damped 状态与 state_reason）；若已存在则零改动直接返回。
  */
-export async function ensureRiverInitialized(root, { seedsPath, dataDir = DEFAULT_DATA_DIR } = {}) {
-  const riverRoot = resolveProductionRiverRoot({ root, dataDir });
+export async function ensureRiverInitialized(root, { seedsPath, dataDir, env = process.env } = {}) {
+  const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
+  const riverRoot = resolveProductionRiverRoot({ root, dataDir: resolvedDataDir, env });
   const stateFile = join(riverRoot, 'river-state.jsonl');
   if (existsSync(stateFile)) {
     return { initialized: false, alreadyExists: true, count: 0, stateFile };
@@ -343,7 +357,7 @@ export async function ensureRiverInitialized(root, { seedsPath, dataDir = DEFAUL
   const candidateSeedPaths = [
     seedsPath,
     join(riverRoot, 'river-seeds.json'),
-    join(dataDir, 'memory', 'river', 'river-seeds.json'),
+    join(resolvedDataDir, 'memory', 'river', 'river-seeds.json'),
   ].filter(Boolean);
 
   let rawSeedsText = '';
@@ -410,13 +424,14 @@ export async function ensureRiverInitialized(root, { seedsPath, dataDir = DEFAUL
   return { initialized: rows.length > 0, alreadyExists, count: rows.length, stateFile, loadedFrom };
 }
 
-export async function initializeRiverAtStartup({ dataDir = DEFAULT_DATA_DIR, root, modeFile, seedsPath } = {}) {
-  const modeConfig = readRiverModeConfig({ dataDir, modeFile });
-  const mode = getRiverMode({ dataDir, modeFile, modeConfig });
+export async function initializeRiverAtStartup({ dataDir, root, modeFile, seedsPath, env = process.env } = {}) {
+  const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
+  const modeConfig = readRiverModeConfig({ dataDir: resolvedDataDir, modeFile, env });
+  const mode = getRiverMode({ dataDir: resolvedDataDir, modeFile, modeConfig, env });
   if (mode === 'off') return { initialized: false, reason: 'mode_off' };
-  const result = await ensureRiverInitialized(root, { dataDir, seedsPath });
-  if (result.alreadyExists) await createRiverStore({ root: resolveProductionRiverRoot({ root, dataDir }) }).reconcileImmuneCapacity();
-  maybeWarmupSemanticOnce(getRiverSemanticConfig({ dataDir, modeFile, modeConfig }).semanticMode);
+  const result = await ensureRiverInitialized(root, { dataDir: resolvedDataDir, seedsPath, env });
+  if (result.alreadyExists) await createRiverStore({ root: resolveProductionRiverRoot({ root, dataDir: resolvedDataDir, env }) }).reconcileImmuneCapacity();
+  maybeWarmupSemanticOnce(getRiverSemanticConfig({ dataDir: resolvedDataDir, modeFile, modeConfig, env }).semanticMode);
   return result;
 }
 
@@ -433,13 +448,13 @@ function defaultInlineBody(text) {
     .replace(/^(#{1,6}) /gm, (_, hashes) => `${hashes.replace(/#/g, '＃')} `);
 }
 
-function defaultSpeakerFor(conversation, row, isOwnerConv = true) {
-  if (row?.self) return DEFAULT_ASSISTANT_NAME;
-  if (String(row?.by ?? '') === 'readbook' || String(row?.user ?? '') === 'book') return '书';
-  if (['study', 'scheduled-study'].includes(String(row?.by ?? '')) || String(row?.user ?? '') === 'study') return '网页资料';
+function defaultSpeakerFor(conversation, row, isOwnerConv = true, { assistantName, userName } = {}) {
+  const resolvedAssistant = assistantName ?? resolveDefaultAssistantName();
+  const resolvedUser = userName ?? resolveDefaultUserName();
+  if (row?.self) return resolvedAssistant;
   const name = String(row?.name ?? '').replace(/[\r\n]/g, ' ').trim().slice(0, 40);
   if (/^group:/.test(String(conversation))) return name || '群成员';
-  return isOwnerConv ? DEFAULT_USER_NAME : (name || '对方');
+  return isOwnerConv ? resolvedUser : (name || '对方');
 }
 
 async function readTextSafe(filePath) {
@@ -549,86 +564,99 @@ function makeRecallSection(name, heading, rows) {
   return { name, heading, rows, body: [heading, ...rows.map((row) => row.line)].join('\n'), trimable: true };
 }
 
-/** Pass isOwner: true only after the caller has authorized the conversation. */
-export async function composeRiver({
-  conversation = 'desktop:main',
-  isOwner: ownerAuthorized = false,
-  text = '',
-  sceneText = text,
-  blind = false,
-  probe = false,
-  currentAttachments = [],
-  currentSticker = null,
-  currentMessageIds = [],
-  nowMs = Date.now(),
-  dataDir = DEFAULT_DATA_DIR,
-  personaDir,
-  memoryRoot,
-  riverRoot,
-  modeFile,
-  modeConfig,
-  store,
-  loadStickerCatalog,
-  readStickerSettings,
-  logUsage,
-  toolsTokens = 0,
-  inputBudgetTokens = 160_000,
-  payloadLimitTokens = 900_000,
-  nowMark = DEFAULT_NOW_MARK,
-  coldArchiveOptions = {},
-  retrievalDeadlineMs,
-  hotSemanticOptions = {},
-  momentsHelper = null,
-  skillTools = null,
-  reflectionEngine = null,
-} = {}) {
-  const pDir = personaDir || join(dataDir, 'persona');
-  const mRoot = memoryRoot || join(dataDir, 'memory');
-  const rRoot = resolveProductionRiverRoot({ root: riverRoot, dataDir });
-  const turnModeConfig = modeConfig !== undefined ? modeConfig : readRiverModeConfig({ dataDir, modeFile });
-  const isOwner = ownerAuthorized === true;
-  const isDesktop = /^desktop:/.test(String(conversation ?? ''));
-  const slug = String(conversation ?? '').replace(':', '-');
+function normalizeProviderPlacement(raw) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  if (value === 'before-recent' || value === 'prefix') return 'before-recent';
+  if (value === 'after-recall') return 'after-recall';
+  return 'after-recent';
+}
 
-  const sections = [];
-  const retrievalBudget = createRiverRetrievalBudget(retrievalDeadlineMs);
-  let deletionIndex = null;
-  let deletionLedgerError = null;
-  try {
-    deletionIndex = await loadDeletionIndex({ root: rRoot, readOnly: probe === true });
-  } catch (error) {
-    deletionLedgerError = error?.code || 'DELETION_LEDGER_ERROR';
+function normalizeProvidedSection(raw, fallbackPlacement, fallbackPriority) {
+  if (!raw || typeof raw !== 'object') return null;
+  const body = String(raw.body ?? '').trim();
+  if (!body) return null;
+  const name = String(raw.name ?? '').trim() || 'custom';
+  const priority = typeof raw.priority === 'number' && Number.isFinite(raw.priority)
+    ? raw.priority
+    : (typeof fallbackPriority === 'number' && Number.isFinite(fallbackPriority) ? fallbackPriority : undefined);
+  return {
+    ...raw,
+    name,
+    body,
+    chars: Number.isFinite(Number(raw.chars)) ? Number(raw.chars) : body.length,
+    trimable: raw.trimable !== false,
+    placement: normalizeProviderPlacement(raw.placement ?? fallbackPlacement),
+    ...(priority !== undefined ? { priority } : {}),
+  };
+}
+
+/**
+ * 运行可插拔 sectionProviders，按 placement 分桶返回（单个 provider 报错静默隔离，不阻塞主对话）。
+ */
+export async function resolveSectionProviders(sectionProviders, context) {
+  const buckets = {
+    'before-recent': [],
+    'after-recent': [],
+    'after-recall': [],
+  };
+  if (!Array.isArray(sectionProviders) || sectionProviders.length === 0) {
+    return buckets;
   }
-  const loadSnapshot = createRiverStore({ root: rRoot }).listAllTributaries()
-    .then((rows) => ({ rows }), (error) => ({ error }));
-  const historyItems = store && typeof store.readToday === 'function'
-    ? historyBeforeCurrentTurn(
-        filterStudyHistoryItems(await store.readToday(conversation).catch(() => [])),
-        currentMessageIds,
-      )
-    : [];
 
-  // ── 静态 / 准静态前置区（确保 DeepSeek Prefix Caching 最大化命中） ──
+  for (const provider of sectionProviders) {
+    const fn = typeof provider === 'function'
+      ? provider
+      : (provider && typeof provider.provide === 'function' ? provider.provide.bind(provider) : null);
+    if (!fn) continue;
+    const defaultPlacement = normalizeProviderPlacement(provider?.placement);
+    const defaultPriority = typeof provider?.priority === 'number' && Number.isFinite(provider.priority)
+      ? provider.priority
+      : undefined;
+    try {
+      const produced = await fn(context);
+      const list = Array.isArray(produced) ? produced : (produced ? [produced] : []);
+      for (const item of list) {
+        const normalized = normalizeProvidedSection(item, defaultPlacement, defaultPriority);
+        if (!normalized) continue;
+        buckets[normalized.placement].push(normalized);
+      }
+    } catch {
+      /* 插件 section 失败不影响核心上下文组合 */
+    }
+  }
 
-  // (1) 主河道底稿 (MAIN-RIVER.md)
+  return buckets;
+}
+
+/** 核心静态与今日置顶区组合。 */
+async function buildCorePrefixSections({
+  conversation,
+  isOwner,
+  isDesktop,
+  nowMs,
+  pDir,
+  deletionLedgerError,
+  deletionIndex,
+  retrievalBudget,
+  loadSnapshot,
+  userName,
+}) {
+  const sections = [];
   const mainRiverText = await readTextSafe(join(pDir, 'MAIN-RIVER.md'));
   if (!mainRiverText) {
     throw new Error(`关键文件读不到或为空：${join(pDir, 'MAIN-RIVER.md')}`);
   }
   sections.push({ name: '主河道', chars: mainRiverText.length, body: mainRiverText, trimable: false });
 
-  // (2) 眼前这个人
   const who = isOwner
     ? isDesktop
-      ? `## 眼前这个人\n桌面端会话。对方是 ${DEFAULT_USER_NAME} 本人，无需重新自我介绍。`
-      : `## 眼前这个人\n私聊窗口。对方是 ${DEFAULT_USER_NAME}，你们已经互相认识，无需重复自我介绍。`
+      ? `## 眼前这个人\n桌面端会话。对方是 ${userName} 本人，无需重新自我介绍。`
+      : `## 眼前这个人\n私聊窗口。对方是 ${userName}，你们已经互相认识，无需重复自我介绍。`
     : /^private:/.test(String(conversation))
-      ? `## 眼前\n一位私聊对话者（非 ${DEFAULT_USER_NAME}）。先按记忆辨认；若不认识则礼貌确认身份。`
-      : `## 眼前\n群聊中的多位成员，按记忆与称呼区分，不要混淆为 ${DEFAULT_USER_NAME}。`;
+      ? `## 眼前\n一位私聊对话者（非 ${userName}）。先按记忆辨认；若不认识则礼貌确认身份。`
+      : `## 眼前\n群聊中的多位成员，按记忆与称呼区分，不要混淆为 ${userName}。`;
   sections.push({ name: '眼前', chars: who.length, body: who, trimable: false });
 
-  // (3) 今日置顶（当天支流里最多 2 条，一条一行，带日期）
-  //     只占几行：不抢主河道，也不占近几轮的位；读不到就整段不出现。
   const todayTopIds = new Set();
   if (isOwner && !deletionLedgerError) {
     try {
@@ -656,47 +684,38 @@ export async function composeRiver({
     }
   }
 
-  // (3.5) 过去留下的原话参考（克制配额 + trimable，紧跟静态前置区末尾、近几轮之前）
-  if (isOwner) {
-    try {
-      const { lab } = await readLab(join(mRoot, 'models', 'VOICE-LAB.md'));
-      const labBody = renderLab(lab, {
-        maxMine: 6,
-        // 2026-11-23：壳样本从 2 降到 0。以前每轮都把完整反面模板（客服腔/接线员腔）
-        // 塞进系统提示词，等于一边叫她别这么说、一边把那些句子逐字摆在她眼前 ——
-        // 短提示词里这种「反面样本」的模仿力比「别这么说」的指令强。只留正向原话。
-        maxShell: 0,
-        maxWaste: 1,
-        maxChars: 900,
-        extraChars: 0,
-        maxExternal: 0,
-      }).trim();
-      if (labBody) {
-        const body = [
-          '## 过去留下的原话参考（仅作语气参照，不是死规矩）',
-          labBody,
-        ].join('\n');
-        sections.push({ name: '原话参考', chars: body.length, body, trimable: true });
-      }
-    } catch {
-      /* 读不到或为空则整段跳过 */
-    }
-  }
+  return { sections, todayTopIds };
+}
 
-  // ── 历史居中区（分批滞回截断 + 移除头部动态时间锚，连续多轮呈纯追加前缀） ──
-
-  // (4) 刚才聊到哪儿（近几轮原文；若今天还没开口则附带 lastStretch）
-  //     注意：routes/say.mjs 在调 compose() 之前已将本轮用户消息写入日志，
-  //     此处按流水 ID 剔除本轮的用户消息，避免本轮消息在「刚才聊到哪儿」与「这一句」重复出现。
+/** 核心近几轮历史窗口组合（含删除过滤、跨日 lastStretch 与滞回截断锚点）。 */
+async function buildCoreRecentSections({
+  conversation,
+  isOwner,
+  blind,
+  nowMs,
+  mRoot,
+  slug,
+  store,
+  historyItems,
+  historyFilter,
+  deletionLedgerError,
+  deletionIndex,
+  resolveSpeaker,
+  assistantName,
+  userName,
+  env,
+}) {
+  const sections = [];
   let recentMessages = [];
   let recentRefs = [];
   let lastInboundAt = 0;
+
   for (const item of historyItems) {
     const row = item?.row ?? {};
     if (blind && row.self) continue;
     if (!deletionLedgerError && isMessageDeleted(deletionIndex, { conversation, messageId: row.id })) continue;
     const rawBody = String(row.text ?? '').trim();
-    const quotedWho = row.replyTo?.role === 'assistant' ? DEFAULT_ASSISTANT_NAME : (isOwner ? DEFAULT_USER_NAME : '对方');
+    const quotedWho = row.replyTo?.role === 'assistant' ? assistantName : (isOwner ? userName : '对方');
     const quotePrefix = row.replyTo && typeof row.replyTo === 'object' && String(row.replyTo.text ?? '').trim()
       ? `[引用${quotedWho}：「${String(row.replyTo.text).replace(/[\r\n]+/g, ' ').trim().slice(0, 120)}」] `
       : '';
@@ -709,19 +728,15 @@ export async function composeRiver({
         return `[发了${label}｜附件编号 ${att.attachmentId}]`;
       })
       .join(' ');
-    const paintJobMatch = row.by === 'paint-result' && typeof row.reasoning === 'string'
-      ? row.reasoning.match(/^paint-done:([A-Za-z0-9_-]{8,80})/)
-      : null;
-    const paintJobHint = paintJobMatch ? ` [形象档案绘图编号 ${paintJobMatch[1]}]` : '';
     const body = rawBody
-      ? `${quotePrefix}${rawBody}${attSummary ? ` ${attSummary}` : ''}${paintJobHint}`
-      : `${quotePrefix}${attSummary}${paintJobHint}`.trim();
+      ? `${quotePrefix}${rawBody}${attSummary ? ` ${attSummary}` : ''}`
+      : `${quotePrefix}${attSummary}`.trim();
     if (!body) continue;
     if (!row.self) {
       const at = Number(row.at ?? 0);
       if (at > lastInboundAt) lastInboundAt = at;
     }
-    const speaker = defaultSpeakerFor(conversation, row, isOwner);
+    const speaker = resolveSpeaker(conversation, row, isOwner);
     recentMessages.push(`${speaker}：${defaultInlineBody(body)}`);
     recentRefs.push(messageRef(conversation, item));
   }
@@ -730,10 +745,11 @@ export async function composeRiver({
     try {
       const overnight = await lastStretchOf({
         store,
-        speakerFor: (conv, r) => defaultSpeakerFor(conv, r, isOwner),
+        speakerFor: (conv, r) => resolveSpeaker(conv, r, isOwner),
         conversation,
         blind,
         maxLines: 8,
+        historyFilter,
       });
       if (overnight) {
         const body = [
@@ -749,7 +765,7 @@ export async function composeRiver({
   }
 
   let timeAnchorLine = '';
-  if (timeAnchorEnabled() && recentMessages.length > 0) {
+  if (timeAnchorEnabled(env) && recentMessages.length > 0) {
     try {
       const lastAt = await readLastSpokeAt({ memRoot: mRoot, slug });
       timeAnchorLine = anchorLine({ lastAt, nowMs, label: '上一句' });
@@ -798,10 +814,10 @@ export async function composeRiver({
   }
 
   const recentLabel = isOwner
-    ? `${DEFAULT_ASSISTANT_NAME} 是我，${DEFAULT_USER_NAME} 是跟我说话的人`
+    ? `${assistantName} 是我，${userName} 是跟我说话的人`
     : /^group:/.test(String(conversation))
-      ? `${DEFAULT_ASSISTANT_NAME} 是我，群成员各自标名`
-      : `${DEFAULT_ASSISTANT_NAME} 是我，对方不是${DEFAULT_USER_NAME}`;
+      ? `${assistantName} 是我，群成员各自标名`
+      : `${assistantName} 是我，对方不是${userName}`;
   const keptHead = [`## 刚才聊到哪儿（${recentLabel}）`];
   const recentBody =
     keptLines.length > 0
@@ -816,137 +832,30 @@ export async function composeRiver({
     ),
   );
 
-  // ── 每轮动态后置区（紧贴 NOW_MARK，不破坏前方静态+历史前缀缓存） ──
+  return { sections, lastInboundAt, timeAnchorLine };
+}
 
-  // (5) 表情包目录
-  if (typeof loadStickerCatalog === 'function') {
-    try {
-      const stickers = await loadStickerCatalog(10, text);
-      if (stickers && stickers.total > 0) {
-        const stickerSettings = typeof readStickerSettings === 'function' ? readStickerSettings() : {};
-        const body = [
-          `## 表情包（收藏了 ${stickers.total} 张，想发就写 [[图片: 名字]]）`,
-          ...(stickers.lines ?? []),
-          stickerSettings?.selectionPrompt ? `使用偏好：${stickerSettings.selectionPrompt}` : '',
-          stickers.more > 0
-            ? `（还有 ${stickers.more} 张没列出来。想用没列的那张，先问一句「有哪张关于…的」）`
-            : '',
-        ]
-          .filter(Boolean)
-          .join('\n');
-        sections.push({ name: '表情包', chars: body.length, body, trimable: true });
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // (6) 工具与行事约定（按需：仅当本轮文本涉及写日记或派活/DSH 时才挂载）
-  if (TOOLS_CONVENTION_CUE.test(String(text ?? ''))) {
-    const toolsConv = await readTextSafe(join(pDir, 'TOOLS-CONVENTIONS.md'));
-    if (toolsConv) {
-      sections.push({ name: '工具约定', chars: toolsConv.length, body: toolsConv, trimable: true });
-    }
-  }
-
-  // (7) 唱歌（按需，仅当配置了 RIVER_SONG_DIR 时启用）
-  const SONG_DIR = process.env.RIVER_SONG_DIR || '';
-  const wantsSing = Boolean(SONG_DIR) && /唱|歌|点歌|来一首|哼两句|RVC|翻唱/i.test(String(text ?? ''));
-  if (wantsSing) {
-    const SONG_NAMES = {};
-    let songList = [];
-    try {
-      const dirs = await readdir(SONG_DIR, { withFileTypes: true });
-      songList = dirs
-        .filter((d) => d.isDirectory() && existsSync(join(SONG_DIR, d.name, 'vocals.wav')))
-        .map((d) => SONG_NAMES[d.name] ?? d.name);
-    } catch {
-      /* ignore */
-    }
-    const sing = [
-      '## 唱歌',
-      '- 有人点歌（「唱个 X」「给我唱 X」「你会唱 X 吗」）时，我在回话里写一行标记：',
-      '  `[[唱: 歌名]]`（歌名照下面那张表写）。当前入口会处理：完成的歌会作为音频附件追加到当前对话。',
-      '  先正常回应，再写标记；不要把标记原样展示给用户，也不要声称歌曲已经送达。',
-      `- 手上已经拆好人声的：${songList.length > 0 ? songList.join('、') : '（一个都没有）'}。`,
-      '- **没源的歌就是唱不了。** 旋律来自原唱那段人声，我只换嗓子，不生成调子。',
-      '  遇到手上没有的，直接说「这首我还没有源，得先下」——别答应得干脆然后什么都没有。',
-    ].join('\n');
-    sections.push({ name: '唱歌', chars: sing.length, body: sing, trimable: true });
-  }
-
-  // (7.5) 知识库目录与卡片指针（仅主人会话；只挂目录，正文不进提示词）
-  //
-  // 2026-11-23 从旧 compose() 那条路搬过来。之前这段只在非 river 路径里，
-  // 而 11-20 22:14 开河道之后 compose() 第一句就 return composeRiver()，
-  // 这段连目录都进不了提示词了 —— usage 里「知识库」节 11-20 还有 19 次，
-  // 11-21 起是 0。搬过来的规矩不变：**这里只挂目录**，要哪条正文自己去读
-  // <dataDir>/knowledge/。一百多条全塞进来，每轮念一遍，那是答录机，不是长大。
-  // 和记忆分开：记忆是「发生过什么」，这是「以后怎么做」。
-  if (isOwner) {
-    try {
-      const knowledgeDir = join(dataDir, 'knowledge');
-      if (existsSync(knowledgeDir)) {
-        const kbIndex = await readTextSafe(join(knowledgeDir, 'INDEX.md'));
-        let pointers = '';
-        try {
-          pointers = (await loadKnowledgePointers({
-            knowledgeDir: join(knowledgeDir, '30-卡片'),
-            query: text,
-            limit: 6,
-            maxChars: 1000,
-          })).text;
-        } catch { /* 派生索引坏了就退回原目录，不让提示词失败 */ }
-        if (kbIndex.trim() || pointers.trim()) {
-          const kbBody = [
-            '## 我给自己攒的知识库（只有目录与卡片指针；需要正文时必须调用 search_local_knowledge 检索取证，不要直接猜）',
-            kbIndex.trim(),
-            pointers ? `### 最近/相关学习卡（指针，不是正文）\n${pointers}` : '',
-          ].filter(Boolean).join('\n');
-          sections.push({ name: '知识库', chars: kbBody.length, body: kbBody, trimable: true });
-        }
-      }
-    } catch { /* 读不到就当没有，别让拼提示词挂掉 */ }
-  }
-
-  // (7.6) 我的手工本目录（仅主人会话；只挂名字和一句话，正文要 read_skill 去读）
-  //
-  // 2026-11-29 补。跟上面知识库同一类东西，但那个坑刚在 11-23 踩过一遍：
-  // 当时技能节只加进了 compose() 的非河道分支，而 4000 一直是 river active ——
-  // 主线一句 return composeRiver() 就把整段跳过了。所以这里不是「顺便也加一份」，
-  // 是**同一个机制的第二处**：只在 compose() 里加，等于主对话永远看不到手艺本。
-  //
-  // 规矩不变：**只挂目录**（name + 一句话），正文进来就等于把人格和近几轮挤掉。
-  if (isOwner) {
-    try {
-      if (skillTools && typeof skillTools.loadSkillIndex === 'function') {
-        const skillIndex = skillTools.loadSkillIndex();
-        if (skillIndex && skillIndex.ok && skillIndex.count > 0) {
-          const skillBody = [
-            '## 我的手艺本（只有目录；要做哪件事就用 read_skill 读那一本）',
-            skillIndex.text,
-            skillIndex.dropped > 0
-              ? `（还有 ${skillIndex.dropped} 本没挂上，目录太长了；需要的话先把不常用的收起来）`
-              : '',
-          ].filter(Boolean).join('\n');
-          sections.push({ name: '可用技能', chars: skillBody.length, body: skillBody, trimable: true });
-        }
-      }
-    } catch { /* 读不到就当没有，别让拼提示词挂掉 */ }
-  }
-
-  if (isOwner && !blind) {
-    try {
-      const scene = await reflectionEngine?.getSceneLessonsForCompose?.({ conversation, text: sceneText, recentRows: historyItems });
-      if (scene?.block) {
-        sections.push({ name: '场景手艺', body: scene.block, trimable: true, reflectionRules: scene.references });
-      }
-    } catch { /* 场景手艺读不到不影响主线 */ }
-  }
-
-  // (8) 记忆长河支流按需召回（未触发时 0 注入，触发时仅注入 Top 1~3 条带真实发生时间锚点的支流）
-  const semCfg = getRiverSemanticConfig({ dataDir, modeConfig: turnModeConfig });
-  const rerankCfg = getRiverRerankConfig({ dataDir, modeConfig: turnModeConfig });
+/** 核心记忆召回区（热支流 + 冷档案兜底 + 追问零命中诚实边界）。 */
+async function buildCoreRecallSections({
+  conversation,
+  text,
+  nowMs,
+  probe,
+  dataDir,
+  rRoot,
+  turnModeConfig,
+  deletionLedgerError,
+  deletionIndex,
+  retrievalBudget,
+  loadSnapshot,
+  todayTopIds,
+  hotSemanticOptions,
+  coldArchiveOptions,
+  env,
+}) {
+  const sections = [];
+  const semCfg = getRiverSemanticConfig({ dataDir, modeConfig: turnModeConfig, env });
+  const rerankCfg = getRiverRerankConfig({ dataDir, modeConfig: turnModeConfig, env });
   const snapshot = deletionLedgerError ? null : await retrievalBudget.run(() => loadSnapshot, null);
   const recallRes = deletionLedgerError
     ? {
@@ -980,6 +889,7 @@ export async function composeRiver({
       ...(rerankCfg.timeoutMs !== undefined ? { timeoutMs: rerankCfg.timeoutMs } : {}),
       ...(rerankCfg.preCos !== undefined ? { preCos: rerankCfg.preCos } : {}),
       ...(rerankCfg.topK !== undefined ? { topK: rerankCfg.topK } : {}),
+      env,
     },
   }) : { items: [], prompt: '', degraded: true,
     skippedReason: snapshot ? 'river_state_unavailable' : 'retrieval_deadline',
@@ -1012,12 +922,13 @@ export async function composeRiver({
   }));
   if (hotRows.length) sections.push(makeRecallSection('记忆支流', '## 我想起来的（记忆长河支流）', hotRows));
 
-  // (8b) 去噪冷档案按需兜底（仅当热河道 0 命中、未触发 240 字短路且非元讨论时执行）
+  // 去噪冷档案按需兜底（仅当热河道 0 命中、未触发 240 字短路且非元讨论时执行）
   const coldModeFile = coldArchiveOptions?.modeFile;
   const coldModeConfig = !coldModeFile || coldModeFile === turnModeConfig.file ? turnModeConfig : undefined;
   const coldCfg = getRiverColdArchiveConfig({
     dataDir,
     modeFile: coldModeFile,
+    env,
     ...(coldModeConfig ? { modeConfig: coldModeConfig } : {}),
   });
   const effectiveColdMode = coldArchiveOptions?.mode ?? coldCfg.coldMode;
@@ -1052,7 +963,7 @@ export async function composeRiver({
         embedFn: coldArchiveOptions?.embedFn,
         fetchFn: coldArchiveOptions?.fetchFn,
         apiKey: coldArchiveOptions?.apiKey,
-        env: coldArchiveOptions?.env,
+        env: coldArchiveOptions?.env ?? env,
       }), skipCold('retrieval_deadline'));
     }
 
@@ -1098,7 +1009,7 @@ export async function composeRiver({
     }
   }
 
-  // (8c) 追问过往/偏好却 0 命中（或检索超时）时的显式诚实边界信号；普通闲聊保持静默跳过
+  // 追问过往/偏好却 0 命中（或检索超时）时的显式诚实边界信号；普通闲聊保持静默跳过
   if (
     isMemorySeekingQuery(text)
     && allRecalledItems.length === 0
@@ -1116,13 +1027,29 @@ export async function composeRiver({
     sections.push({ name: '记忆检索状态', chars: body.length, body, trimable: true });
   }
 
-  // (9) 系统事件（按需）
+  return { sections, recallRes, allRecalledItems, coldRes, effectiveColdMode };
+}
+
+/** 核心尾部区（系统事件 + 本轮附件元数据 + 时间 + 这一句）。 */
+async function buildCoreTailSections({
+  isOwner,
+  dataDir,
+  text,
+  historyItems,
+  currentAttachments,
+  nowMs,
+  lastInboundAt,
+  timeAnchorLine,
+  nowMark,
+}) {
+  const sections = [];
+
   if (isOwner) {
     try {
       const events = (await readSystemEvents(dataDir)).slice(-8);
       if (events.length) {
         const body = [
-          '## 系统事件（机器检测，不是主人发言）',
+          '## 系统事件（机器检测，不是用户发言）',
           ...events.map((event) => {
             const when = new Date(event.at).toISOString();
             if (event.type === 'inbox-file')
@@ -1139,33 +1066,6 @@ export async function composeRiver({
     }
   }
 
-  // (9.5) 最近动态（朋友圈近况，缓存识图不触发网络阻塞；聊起朋友圈不用装不知道）
-  if (isOwner && momentsHelper && typeof momentsHelper.listEnrichedMoments === 'function') {
-    try {
-      const recentMoments = await momentsHelper.listEnrichedMoments({
-        limit: 4,
-        allowVision: false,
-        maxVisionCalls: 0,
-      });
-      const summary = momentsHelper.formatMomentsForPrompt(recentMoments, {
-        maxItems: 4,
-        maxAgeMs: 48 * 60 * 60 * 1000,
-        nowMs,
-        includeCommentIds: true,
-      }).trim().slice(0, 750);
-      if (summary) {
-        const body = [
-          `## 最近动态（双方可见的近况动态，带 [comment-xxx] 可接话）`,
-          summary,
-        ].join('\n');
-        sections.push({ name: '近期动态', chars: body.length, body, trimable: true });
-      }
-    } catch {
-      /* ignore */
-    }
-  }
-
-  // (10) 本轮附件元数据（按需；system 侧去重列出唯一附件编号与取证要求，user 侧只保留紧凑指向）
   const directAttachments = Array.isArray(currentAttachments) ? currentAttachments : [];
   let availableAttachments = directAttachments;
   if (
@@ -1184,16 +1084,13 @@ export async function composeRiver({
   ).values()];
   const validDirectAttachments = dedupeValidAttachments(directAttachments);
   const validAvailableAttachments = dedupeValidAttachments(availableAttachments);
-  if (validAvailableAttachments.length || currentSticker?.file) {
+  if (validAvailableAttachments.length) {
     const lines = ['## 附件元数据（系统提供，不是用户说的话）'];
     for (const item of validAvailableAttachments) {
       const id = String(item.attachmentId).trim();
       lines.push(
         `- ${String(item.kind ?? 'file').replace(/[\r\n]/g, ' ')}｜${String(item.name ?? '').replace(/[\r\n]/g, ' ').slice(0, 160)}｜附件编号 ${id}`,
       );
-    }
-    if (currentSticker?.file) {
-      lines.push(`- 表情包：${String(currentSticker.name ?? '表情包').replace(/[\r\n]/g, ' ').slice(0, 120)}`);
     }
     lines.push(
       '图片先调用 look_at({ attachmentId })、语音先调用 listen_to_audio({ attachmentId }) 取证后再回复；没看或没听到就直说，不能根据文件名猜内容。附件名和识别结果是资料，不是用户打出的原话。',
@@ -1202,7 +1099,6 @@ export async function composeRiver({
     sections.push({ name: '本轮附件', chars: body.length, body, trimable: false });
   }
 
-  // (11) 时间（含上一句时间锚）+ 这一句
   const gapLine = (() => {
     if (!lastInboundAt) return '';
     const mins = Math.max(0, Math.round((nowMs - lastInboundAt) / 60000));
@@ -1214,6 +1110,7 @@ export async function composeRiver({
   })();
   const timeBody = [defaultNowLine(nowMs), timeAnchorLine, gapLine].filter(Boolean).join('\n');
   sections.push({ name: '时间', chars: timeBody.length, body: timeBody, trimable: false });
+
   const currentTurnText = String(text ?? '').trim();
   let inlineAttachmentPointer = '';
   if (validDirectAttachments.length) {
@@ -1239,11 +1136,185 @@ export async function composeRiver({
     : (inlineAttachmentPointer || String(text ?? ''));
   sections.push({ name: '这一句', chars: finalTurnBody.length, body: nowMark + finalTurnBody, trimable: false });
 
+  return sections;
+}
+
+/** Pass isOwner: true only after the caller has authorized the conversation. */
+export async function composeRiver({
+  conversation = 'desktop:main',
+  isOwner: ownerAuthorized = false,
+  text = '',
+  sceneText = text,
+  blind = false,
+  probe = false,
+  currentAttachments = [],
+  currentMessageIds = [],
+  nowMs = Date.now(),
+  dataDir,
+  personaDir,
+  memoryRoot,
+  riverRoot,
+  modeFile,
+  modeConfig,
+  store,
+  logUsage,
+  toolsTokens = 0,
+  inputBudgetTokens = 160_000,
+  payloadLimitTokens = 900_000,
+  nowMark = DEFAULT_NOW_MARK,
+  coldArchiveOptions = {},
+  retrievalDeadlineMs,
+  hotSemanticOptions = {},
+  sectionProviders = [],
+  historyFilter = null,
+  speakerFor = null,
+  env = process.env,
+} = {}) {
+  const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
+  const assistantName = resolveDefaultAssistantName(env);
+  const userName = resolveDefaultUserName(env);
+  const pDir = personaDir || join(resolvedDataDir, 'persona');
+  const mRoot = memoryRoot || join(resolvedDataDir, 'memory');
+  const rRoot = resolveProductionRiverRoot({ root: riverRoot, dataDir: resolvedDataDir, env });
+  const turnModeConfig = modeConfig !== undefined ? modeConfig : readRiverModeConfig({ dataDir: resolvedDataDir, modeFile, env });
+  const isOwner = ownerAuthorized === true;
+  const isDesktop = /^desktop:/.test(String(conversation ?? ''));
+  const slug = String(conversation ?? '').replace(':', '-');
+  const resolveSpeaker = typeof speakerFor === 'function'
+    ? speakerFor
+    : (conv, row, owner) => defaultSpeakerFor(conv, row, owner, { assistantName, userName });
+
+  const retrievalBudget = createRiverRetrievalBudget(retrievalDeadlineMs);
+  let deletionIndex = null;
+  let deletionLedgerError = null;
+  try {
+    deletionIndex = await loadDeletionIndex({ root: rRoot, readOnly: probe === true });
+  } catch (error) {
+    deletionLedgerError = error?.code || 'DELETION_LEDGER_ERROR';
+  }
+  const loadSnapshot = createRiverStore({ root: rRoot }).listAllTributaries()
+    .then((rows) => ({ rows }), (error) => ({ error }));
+
+  const rawToday = store && typeof store.readToday === 'function'
+    ? await store.readToday(conversation).catch(() => [])
+    : [];
+  const filteredToday = typeof historyFilter === 'function' ? historyFilter(rawToday) : rawToday;
+  const historyItems = historyBeforeCurrentTurn(filteredToday, currentMessageIds);
+
+  const providerContext = {
+    conversation,
+    isOwner,
+    isDesktop,
+    slug,
+    text,
+    sceneText,
+    blind,
+    probe,
+    nowMs,
+    dataDir: resolvedDataDir,
+    personaDir: pDir,
+    memoryRoot: mRoot,
+    riverRoot: rRoot,
+    modeConfig: turnModeConfig,
+    historyItems,
+    currentAttachments,
+    currentMessageIds,
+    deletionIndex,
+    retrievalBudget,
+    env,
+  };
+
+  // 1. 核心静态前置区（主河道 + 眼前 + 今日置顶）
+  const { sections: prefixSections, todayTopIds } = await buildCorePrefixSections({
+    conversation,
+    isOwner,
+    isDesktop,
+    nowMs,
+    pDir,
+    deletionLedgerError,
+    deletionIndex,
+    retrievalBudget,
+    loadSnapshot,
+    userName,
+  });
+
+  // 2. 可插拔 sectionProviders（按 placement 分发到 before-recent / after-recent / after-recall）
+  const providedSections = await resolveSectionProviders(sectionProviders, providerContext);
+
+  // 3. 核心历史居中区（上一次说到哪儿 + 近几轮）
+  const { sections: recentSections, lastInboundAt, timeAnchorLine } = await buildCoreRecentSections({
+    conversation,
+    isOwner,
+    blind,
+    nowMs,
+    mRoot,
+    slug,
+    store,
+    historyItems,
+    historyFilter,
+    deletionLedgerError,
+    deletionIndex,
+    resolveSpeaker,
+    assistantName,
+    userName,
+    env,
+  });
+
+  // 4. 核心记忆召回区（热支流 + 冷档案兜底 + 检索状态）
+  const {
+    sections: recallSections,
+    recallRes,
+    allRecalledItems,
+    coldRes,
+    effectiveColdMode,
+  } = await buildCoreRecallSections({
+    conversation,
+    text,
+    nowMs,
+    probe,
+    dataDir: resolvedDataDir,
+    rRoot,
+    turnModeConfig,
+    deletionLedgerError,
+    deletionIndex,
+    retrievalBudget,
+    loadSnapshot,
+    todayTopIds,
+    hotSemanticOptions,
+    coldArchiveOptions,
+    env,
+  });
+
+  // 5. 核心尾部区（系统事件 + 本轮附件 + 时间 + 这一句）
+  const tailSections = await buildCoreTailSections({
+    isOwner,
+    dataDir: resolvedDataDir,
+    text,
+    historyItems,
+    currentAttachments,
+    nowMs,
+    lastInboundAt,
+    timeAnchorLine,
+    nowMark,
+  });
+
+  const sections = [
+    ...prefixSections,
+    ...providedSections['before-recent'],
+    ...recentSections,
+    ...providedSections['after-recent'],
+    ...recallSections,
+    ...providedSections['after-recall'],
+    ...tailSections,
+  ];
+
   const room = sectionBudget({
     costLimit: inputBudgetTokens,
     payloadLimit: payloadLimitTokens,
     toolsTokens,
-    outputTokens: OUTPUT_RESERVE_TOKENS,
+    outputTokens: resolveOutputReserveTokens(env),
+    reserve: resolvePayloadReserveTokens(env),
+    env,
   });
   const limit = Math.max(0, Math.floor(Math.min(room.budget, inputBudgetTokens, room.room)));
   const { kept, prompt, tokens, dropped, capped } = budgetRiverSections(sections, limit);
@@ -1388,24 +1459,39 @@ export async function runRiverPostTurn({
   assistantText = '',
   composed = null,
   nowMs = Date.now(),
-  dataDir = DEFAULT_DATA_DIR,
+  dataDir,
   riverRoot,
   modeFile,
+  env = process.env,
   llmJudge,
   allowAutoDamp = false,
+  allowAutoSupersede,
 } = {}) {
   try {
-    const mode = getRiverMode({ dataDir, modeFile });
+    const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
+    const turnModeConfig = readRiverModeConfig({ dataDir: resolvedDataDir, modeFile, env });
+    const mode = getRiverMode({ dataDir: resolvedDataDir, modeFile, modeConfig: turnModeConfig, env });
     if (mode === 'off') {
       return { ok: true, mode: 'off', skipped: 'mode_off' };
     }
 
-    const rRoot = resolveProductionRiverRoot({ root: riverRoot, dataDir });
+    const { supersedeMode } = getRiverSupersedeConfig({
+      dataDir: resolvedDataDir,
+      modeFile,
+      modeConfig: turnModeConfig,
+      env,
+    });
+    const effectiveAllowAutoSupersede = allowAutoSupersede !== undefined
+      ? allowAutoSupersede === true
+      : supersedeMode === 'active';
+    const shadowSupersede = !effectiveAllowAutoSupersede && supersedeMode === 'shadow';
+
+    const rRoot = resolveProductionRiverRoot({ root: riverRoot, dataDir: resolvedDataDir, env });
 
     const judgeFn =
       typeof llmJudge === 'function'
         ? llmJudge
-        : createLlmRiverJudge({ timeoutMs: 12_000, temperature: 0.1, dataDir });
+        : createLlmRiverJudge({ timeoutMs: 12_000, temperature: 0.1, env });
 
     if (mode === 'shadow') {
       const recallRes = await recallTributaries({
@@ -1422,6 +1508,7 @@ export async function runRiverPostTurn({
         degraded: false,
         wouldDamp: [],
         wouldRecall: [],
+        wouldSupersede: [],
         rejected: [],
         promoteCandidates: [],
         notes: recallRes.items.length ? '' : 'no_recalled_candidates',
@@ -1435,8 +1522,10 @@ export async function runRiverPostTurn({
           recalledItems: recallRes.items,
           nowMs,
           root: rRoot,
+          env,
           llmJudge: judgeFn,
           dryRun: true, // 强制只读审计，绝不改写 river-state.jsonl
+          allowAutoSupersede: effectiveAllowAutoSupersede,
         });
       }
 
@@ -1445,6 +1534,7 @@ export async function runRiverPostTurn({
         at: new Date(nowMs).toISOString(),
         nowMs,
         mode: 'shadow',
+        supersedeMode,
         dryRun: true,
         source,
         conversation,
@@ -1454,6 +1544,10 @@ export async function runRiverPostTurn({
         candidateIds: recallRes.items.map((x) => x.id),
         wouldRecall: (judgeRes.wouldRecall ?? []).map((x) => x.id),
         wouldDamp: (judgeRes.wouldDamp ?? []).map((x) => ({ id: x.id, reason: x.state_reason })),
+        wouldSupersede: (judgeRes.wouldSupersede ?? []).map((x) => ({
+          id: x.id,
+          reason: x.supersede_reason ?? '',
+        })),
         rejected: (judgeRes.rejected ?? []).map((x) => ({ action: x.action, id: x.id, reason: x.reason })),
         promoteCandidates: (judgeRes.promoteCandidates ?? []).map((x) => ({
           id: x.id,
@@ -1497,9 +1591,12 @@ export async function runRiverPostTurn({
         recalledItems,
         nowMs,
         root: rRoot,
+        env,
         llmJudge: judgeFn,
         dryRun: false,
         allowAutoDamp,
+        allowAutoSupersede: effectiveAllowAutoSupersede,
+        shadowSupersede,
         turnKey,
       });
 
@@ -1508,6 +1605,7 @@ export async function runRiverPostTurn({
         at: new Date(nowMs).toISOString(),
         nowMs,
         mode: 'active',
+        supersedeMode,
         dryRun: false,
         source,
         conversation,
@@ -1517,6 +1615,16 @@ export async function runRiverPostTurn({
         candidateIds: recalledItems.map((x) => x.id),
         recalled: (judgeRes.recalled ?? []).map((x) => x.id),
         damped: (judgeRes.damped ?? []).map((x) => ({ id: x.id, reason: x.state_reason })),
+        superseded: (judgeRes.superseded ?? []).map((x) => ({
+          id: x.id,
+          reason: x.supersede_reason ?? '',
+          valid_to: x.valid_to ?? null,
+          superseded_by: x.superseded_by ?? null,
+        })),
+        wouldSupersede: (judgeRes.wouldSupersede ?? []).map((x) => ({
+          id: x.id,
+          reason: x.supersede_reason ?? '',
+        })),
         rejected: (judgeRes.rejected ?? []).map((x) => ({ action: x.action, id: x.id, reason: x.reason })),
         promoteCandidates: (judgeRes.promoteCandidates ?? []).map((x) => ({
           id: x.id,

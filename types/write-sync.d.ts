@@ -1,4 +1,5 @@
 import type { RiverMode } from './bridge.js';
+import type { DeletionIndex } from './deletions.js';
 import type { RiverEmbeddingFunction } from './recall.js';
 import type { DecayPolicy, Tributary } from './store.js';
 
@@ -9,11 +10,14 @@ export interface SyncTributaryVectorOptions {
   embedTimeoutMs?: number;
   model?: string;
   nowMs?: number;
+  deletionIndex?: DeletionIndex | null;
+  deletionRoot?: string;
 }
 
 export interface SyncTributaryVectorResult {
   vectorUpdated: boolean;
   vectorPending: boolean;
+  reason?: string;
   vectorError?: string;
 }
 
@@ -33,11 +37,13 @@ export interface SyncWriteMemoryToRiverOptions {
   embedFn?: RiverEmbeddingFunction;
   embedTimeoutMs?: number;
   model?: string;
+  deletionIndex?: DeletionIndex | null;
+  deletionRoot?: string;
 }
 
 export type SyncWriteMemoryToRiverResult =
   | { ok: true; synced: false; reason: 'river_not_active'; mode: RiverMode; op_id: string }
-  | { ok: false; synced: false; reason: string; op_id: string }
+  | { ok: false; synced: false; reason: string; errorCode?: string; op_id: string }
   | ({
       ok: true;
       synced: boolean;
@@ -64,7 +70,7 @@ export interface WriteMemoryAndSyncRiverOptions extends SyncWriteMemoryToRiverOp
 
 export type WriteMemoryAndSyncRiverResult =
   | { ok: false; op_id: string; syncStatus: 'stale_operation'; retryable: false }
-  | { ok: false; syncStatus: 'not_started'; reason: string }
+  | { ok: false; memoryWritten?: false; op_id?: string; syncStatus: 'not_started'; reason: string; errorCode?: string; retryable?: false }
   | ({
       ok: boolean;
       wrote: string;

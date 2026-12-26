@@ -41,7 +41,6 @@ const PATCHABLE_FIELDS = [
   'fact_key',
   'valid_to',
   'state_reason',
-  'occurred_at',
   'occurred_date',
 ];
 
@@ -113,8 +112,40 @@ export function createMemoryRiver({
       }
       let written = [];
       if (accepted.length > 0) {
-        const res = await activeStore.writeTributaries(() => ({ entries: accepted }), { nowMs });
+        const res = await activeStore.writeTributaries((latest) => {
+          const existingById = new Map(latest.map((row) => [row.id, row]));
+          const toWrite = [];
+          const batchRejected = [];
+          for (const candidate of accepted) {
+            const prev = existingById.get(candidate.id);
+            if (prev) {
+              const prevConv = String(prev.conversation ?? '').trim();
+              if (prevConv !== candidate.conversation) {
+                batchRejected.push({
+                  id: candidate.id ?? null,
+                  factKey: candidate.fact_key ?? null,
+                  errorCode: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+                });
+                continue;
+              }
+              if (isTributaryDeleted(deletionIndex, prev, { conversation: prevConv })) {
+                batchRejected.push({
+                  id: candidate.id ?? null,
+                  factKey: candidate.fact_key ?? null,
+                  errorCode: BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER,
+                });
+                continue;
+              }
+            }
+            toWrite.push(candidate);
+            if (candidate.id) existingById.set(candidate.id, candidate);
+          }
+          return { entries: toWrite, result: { batchRejected } };
+        }, { nowMs });
         written = res.rows ?? [];
+        if (res.result?.batchRejected?.length) {
+          rejected.push(...res.result.batchRejected);
+        }
       }
       return {
         ok: rejected.length === 0,
@@ -135,11 +166,52 @@ export function createMemoryRiver({
         error: 'Refused to write tributary that is deleted in ledger',
       };
     }
-    const tributary = await activeStore.upsertTributary(normalized);
+    const writeRes = await activeStore.writeTributaries((latest) => {
+      const prev = latest.find((row) => row.id === normalized.id);
+      if (prev) {
+        const prevConv = String(prev.conversation ?? '').trim();
+        if (prevConv !== normalized.conversation) {
+          return {
+            entries: [],
+            result: {
+              conflict: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+              existingConv: prevConv,
+            },
+          };
+        }
+        if (isTributaryDeleted(deletionIndex, prev, { conversation: prevConv })) {
+          return {
+            entries: [],
+            result: { conflict: BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER },
+          };
+        }
+      }
+      return { entries: [normalized], result: { ok: true } };
+    }, { nowMs });
+    if (writeRes.result?.conflict === BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH) {
+      return {
+        ok: false,
+        action: 'write',
+        id: normalized.id ?? null,
+        factKey: normalized.fact_key ?? null,
+        errorCode: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+        error: `Tributary ${normalized.id} belongs to conversation ${writeRes.result.existingConv || '(empty)'}, not ${normalized.conversation}`,
+      };
+    }
+    if (writeRes.result?.conflict === BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER) {
+      return {
+        ok: false,
+        action: 'write',
+        id: normalized.id ?? null,
+        factKey: normalized.fact_key ?? null,
+        errorCode: BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER,
+        error: 'Refused to write tributary that is deleted in ledger',
+      };
+    }
     return {
       ok: true,
       action: 'write',
-      tributary,
+      tributary: writeRes.rows[0],
     };
   }
 
@@ -244,7 +316,8 @@ export function createMemoryRiver({
   async function update(target, patch = {}, options = {}) {
     const targetObj = typeof target === 'string' ? { id: target } : (target ?? {});
     const id = String(targetObj.id ?? '').trim();
-    const conversation = targetObj.conversation ?? patch?.conversation ?? options?.conversation;
+    const rawConversation = targetObj.conversation ?? patch?.conversation ?? options?.conversation;
+    const conversation = rawConversation !== undefined ? rawConversation : defaultConversation;
     const nowMs = patch?.nowMs ?? options?.nowMs ?? Date.now();
     const action = String(patch?.action ?? options?.action ?? '').trim().toLowerCase();
 
@@ -294,14 +367,30 @@ export function createMemoryRiver({
     }
 
     const existing = await activeStore.getTributary(id);
-    const resolvedConv = String(conversation ?? existing?.conversation ?? '').trim();
+    const explicitConv = conversation !== undefined && conversation !== null ? String(conversation).trim() : '';
+    const existingConv = existing ? String(existing.conversation ?? '').trim() : '';
+    const resolvedConv = explicitConv || existingConv;
+
+    if (existing && explicitConv && existingConv !== resolvedConv) {
+      return {
+        ok: false,
+        action: action || 'update',
+        id,
+        errorCode: BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH,
+        error: `Tributary ${id} belongs to conversation ${existingConv || '(empty)'}, not ${resolvedConv}`,
+      };
+    }
+
+    const ledgerConv = existing ? existingConv : resolvedConv;
 
     if (action === 'merge') {
       const targetId = String(patch?.targetId ?? options?.targetId ?? '').trim();
-      if (resolvedConv && (
-        isDeleted(deletionIndex, { conversation: resolvedConv, target_type: 'tributary', target_id: id })
-        || (existing && isTributaryDeleted(deletionIndex, existing, { conversation: resolvedConv }))
-        || (targetId && isDeleted(deletionIndex, { conversation: resolvedConv, target_type: 'tributary', target_id: targetId }))
+      const targetExisting = targetId ? await activeStore.getTributary(targetId) : null;
+      if (ledgerConv && (
+        isDeleted(deletionIndex, { conversation: ledgerConv, target_type: 'tributary', target_id: id })
+        || (existing && isTributaryDeleted(deletionIndex, existing, { conversation: ledgerConv }))
+        || (targetId && isDeleted(deletionIndex, { conversation: ledgerConv, target_type: 'tributary', target_id: targetId }))
+        || (targetExisting && isTributaryDeleted(deletionIndex, targetExisting, { conversation: String(targetExisting.conversation ?? '').trim() || ledgerConv }))
       )) {
         return {
           ok: false,
@@ -340,7 +429,7 @@ export function createMemoryRiver({
     }
 
     if (!existing) {
-      if (resolvedConv && isDeleted(deletionIndex, { conversation: resolvedConv, target_type: 'tributary', target_id: id })) {
+      if (ledgerConv && isDeleted(deletionIndex, { conversation: ledgerConv, target_type: 'tributary', target_id: id })) {
         return {
           ok: false,
           action: 'update',
@@ -363,9 +452,10 @@ export function createMemoryRiver({
       ? normalizeRiverFactKey(nextFactKeyRaw)
       : undefined;
 
-    if (resolvedConv && (
-      isTributaryDeleted(deletionIndex, existing, { conversation: resolvedConv })
-      || (nextFactKey && isDeleted(deletionIndex, { conversation: resolvedConv, target_type: 'fact', target_id: nextFactKey }))
+    if (ledgerConv && (
+      isDeleted(deletionIndex, { conversation: ledgerConv, target_type: 'tributary', target_id: id })
+      || isTributaryDeleted(deletionIndex, existing, { conversation: ledgerConv })
+      || (nextFactKey && isDeleted(deletionIndex, { conversation: ledgerConv, target_type: 'fact', target_id: nextFactKey }))
     )) {
       return {
         ok: false,
@@ -373,6 +463,16 @@ export function createMemoryRiver({
         id,
         errorCode: BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER,
         error: 'Refused to update memory deleted in ledger',
+      };
+    }
+
+    if (patch && Object.hasOwn(patch, 'occurred_at') && patch.occurred_at !== undefined && patch.occurred_at !== existing.occurred_at) {
+      return {
+        ok: false,
+        action: 'update',
+        id,
+        errorCode: BOUNDARY_ERROR_CODES.INVALID_INPUT,
+        error: 'occurred_at is immutable and cannot be modified via update',
       };
     }
 

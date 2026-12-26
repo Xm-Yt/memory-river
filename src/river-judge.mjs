@@ -15,7 +15,8 @@
  *      - dryRun: true 时仅返回 wouldDamp / wouldRecall / rejected / promoteCandidates，零磁盘写入。
  */
 import { createRiverStore } from './river-store.mjs';
-import { isTemporaryExceptionText } from './river-policy.mjs';
+import { isTemporaryExceptionText, resolveImmuneLimits } from './river-policy.mjs';
+import { isDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 
 const USER_DAMP_CUE =
   /有完没完|老是提|总提|别提了|别再提|别提|翻篇|早解决了|都解决了|已经解决了|过去的事|别翻旧账|算了不提/;
@@ -329,6 +330,7 @@ export function verifyDecisionsLocally(decision, {
   eligibleItems,
   includeDampSuggestions = true,
   includeSupersedeSuggestions = true,
+  shadowSupersede = false,
 } = {}) {
   const uText = String(userText ?? '');
   const aText = String(assistantText ?? '');
@@ -338,6 +340,8 @@ export function verifyDecisionsLocally(decision, {
   const verifiedDampedIds = new Set();
   const verifiedSuperseded = [];
   const verifiedSupersededIds = new Set();
+  const shadowSuperseded = [];
+  const shadowSupersededIds = new Set();
   const verifiedRecalled = [];
   const verifiedRecalledIds = new Set();
   const rejected = [];
@@ -406,7 +410,14 @@ export function verifyDecisionsLocally(decision, {
       continue;
     }
     if (!includeSupersedeSuggestions) {
-      rejected.push({ action: 'supersede', id: s.id, reason: 'auto_supersede_disabled', raw: s });
+      if (shadowSupersede) {
+        if (!shadowSupersededIds.has(s.id)) {
+          shadowSupersededIds.add(s.id);
+          shadowSuperseded.push(s);
+        }
+      } else {
+        rejected.push({ action: 'supersede', id: s.id, reason: 'auto_supersede_disabled', raw: s });
+      }
       continue;
     }
     if (!verifiedSupersededIds.has(s.id)) {
@@ -458,7 +469,7 @@ export function verifyDecisionsLocally(decision, {
     }
   }
 
-  return { verifiedDamped, verifiedRecalled, verifiedSuperseded, rejected };
+  return { verifiedDamped, verifiedRecalled, verifiedSuperseded, shadowSuperseded, rejected };
 }
 
 async function invokeJudge(judgeFn, payload) {
@@ -480,11 +491,15 @@ export async function judgeRiverTurn({
   recalledItems = [],
   nowMs = Date.now(),
   root,
+  env = process.env,
   llmJudge = defaultFallbackJudge,
   dryRun = false,
   allowAutoDamp = false,
   allowAutoSupersede = false,
+  shadowSupersede = false,
   turnKey = '',
+  deletionIndex = null,
+  deletionRoot,
 } = {}) {
   const eligibleItems = (Array.isArray(recalledItems) ? recalledItems : []).filter(
     (x) => x && x.eligibleForEffectiveRecall === true && String(x.id ?? x.tributary?.id ?? '').trim(),
@@ -546,13 +561,31 @@ export async function judgeRiverTurn({
     };
   }
 
-  const { verifiedDamped, verifiedRecalled, verifiedSuperseded, rejected } = verifyDecisionsLocally(decision, {
+  const {
+    verifiedDamped,
+    verifiedRecalled,
+    verifiedSuperseded,
+    shadowSuperseded,
+    rejected,
+  } = verifyDecisionsLocally(decision, {
     userText,
     assistantText,
     eligibleIds,
     eligibleItems,
     includeDampSuggestions: Boolean(dryRun) || allowAutoDamp === true,
     includeSupersedeSuggestions: Boolean(dryRun) || allowAutoSupersede === true,
+    shadowSupersede: !dryRun && allowAutoSupersede !== true && shadowSupersede === true,
+  });
+
+  const buildWouldSupersedeRows = (items) => items.map((s) => {
+    const prev = eligibleMap.get(s.id) ?? { id: s.id };
+    return {
+      ...prev,
+      valid_to: nowMs,
+      superseded_by: turnKey ? `judge:${turnKey}` : 'judge',
+      supersede_reason: s.reason,
+      updated_at: nowMs,
+    };
   });
 
   // 只读审计模式（dryRun: true）：不写磁盘，仅模拟计算 wouldDamp / wouldRecall / promoteCandidates
@@ -567,16 +600,7 @@ export async function judgeRiverTurn({
       };
     });
 
-    const wouldSupersede = verifiedSuperseded.map((s) => {
-      const prev = eligibleMap.get(s.id) ?? { id: s.id };
-      return {
-        ...prev,
-        valid_to: nowMs,
-        superseded_by: turnKey ? `judge:${turnKey}` : 'judge',
-        supersede_reason: s.reason,
-        updated_at: nowMs,
-      };
-    });
+    const wouldSupersede = buildWouldSupersedeRows(verifiedSuperseded);
 
     const wouldRecall = [];
     const promoteCandidates = [];
@@ -614,12 +638,78 @@ export async function judgeRiverTurn({
     };
   }
 
-  const store = createRiverStore({ root });
+  // 落盘前二次核对删除账本（fail-closed），收窄主回复与后置判定期间的并发硬删窗口
+  let activeDeletionIndex = deletionIndex;
+  if (!activeDeletionIndex) {
+    try {
+      activeDeletionIndex = await loadDeletionIndex({ root: deletionRoot ?? root, readOnly: true });
+    } catch (err) {
+      return {
+        ok: false,
+        dryRun: false,
+        degraded: true,
+        error: String(err?.code || err?.message || 'DELETION_LEDGER_ERROR'),
+        damped: [],
+        recalled: [],
+        superseded: [],
+        wouldDamp: [],
+        wouldRecall: [],
+        wouldSupersede: [],
+        rejected,
+        promoteCandidates: [],
+        notes: decision.notes,
+      };
+    }
+  }
+
+  const isTargetDeletedInLedger = (id) => {
+    if (!activeDeletionIndex || !activeDeletionIndex.count) return false;
+    const snap = eligibleMap.get(id);
+    const conv = String(snap?.conversation ?? conversation ?? '').trim();
+    if (!conv) return false;
+    return isDeleted(activeDeletionIndex, { conversation: conv, target_type: 'tributary', target_id: id })
+      || Boolean(snap && isTributaryDeleted(activeDeletionIndex, snap, { conversation: conv }));
+  };
+
+  const finalRejected = [...rejected];
+  const filterLive = (items, action) => items.filter((item) => {
+    if (isTargetDeletedInLedger(item.id)) {
+      finalRejected.push({ action, id: item.id, reason: 'deleted_in_ledger', raw: item });
+      return false;
+    }
+    return true;
+  });
+
+  const dampedToApply = filterLive(verifiedDamped, 'damp');
+  const recalledToApply = filterLive(verifiedRecalled, 'recall');
+  const supersededToApply = filterLive(verifiedSuperseded, 'supersede');
+  const shadowSupersededLive = filterLive(shadowSuperseded, 'supersede');
+  const shadowWouldSupersede = buildWouldSupersedeRows(shadowSupersededLive);
+
+  if (dampedToApply.length === 0 && recalledToApply.length === 0 && supersededToApply.length === 0) {
+    return {
+      ok: true,
+      dryRun: false,
+      idempotentSkipped: false,
+      degraded: false,
+      damped: [],
+      recalled: [],
+      superseded: [],
+      wouldDamp: [],
+      wouldRecall: [],
+      wouldSupersede: shadowWouldSupersede,
+      rejected: finalRejected,
+      promoteCandidates: [],
+      notes: decision.notes,
+    };
+  }
+
+  const store = createRiverStore({ root, immuneLimits: resolveImmuneLimits(env) });
   try {
     const batchRes = await store.applyTurnDecisions({
-      damped: verifiedDamped,
-      recalled: verifiedRecalled,
-      superseded: verifiedSuperseded,
+      damped: dampedToApply,
+      recalled: recalledToApply,
+      superseded: supersededToApply,
       nowMs,
       turnKey,
       conversation,
@@ -646,8 +736,8 @@ export async function judgeRiverTurn({
       superseded: batchRes.superseded,
       wouldDamp: batchRes.damped,
       wouldRecall: batchRes.recalled,
-      wouldSupersede: batchRes.superseded,
-      rejected,
+      wouldSupersede: batchRes.superseded.length > 0 ? batchRes.superseded : shadowWouldSupersede,
+      rejected: finalRejected,
       promoteCandidates,
       notes: decision.notes,
     };
@@ -663,7 +753,7 @@ export async function judgeRiverTurn({
       wouldDamp: [],
       wouldRecall: [],
       wouldSupersede: [],
-      rejected,
+      rejected: finalRejected,
       promoteCandidates: [],
       notes: decision.notes,
     };

@@ -226,6 +226,7 @@ export interface RiverStore {
   listActiveTributaries(options?: { conversation?: string }): Promise<Tributary[]>;
 }
 
+export declare function writeQueueKey(filePath: string, platform?: string): string;
 export declare function waitForPendingWrite(filePath: string): Promise<unknown> | undefined;
 
 export declare function withCrossProcessFileLock<T>(

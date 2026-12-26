@@ -32,7 +32,10 @@ export const DEFAULT_RIVER_ROOT = join(tmpdir(), 'memory-river-sandbox');
  */
 const writeQueues = new Map();
 
-const writeQueueKey = (filePath) => resolve(String(filePath)).toLowerCase();
+export function writeQueueKey(filePath, platform = process.platform) {
+  const resolved = resolve(String(filePath));
+  return platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
 
 export function waitForPendingWrite(filePath) {
   return writeQueues.get(writeQueueKey(filePath));
@@ -369,9 +372,10 @@ function appendStateHistory(prevHistory, event) {
   return list;
 }
 
-export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } = {}) {
+export function createRiverStore({ root, immuneLimits } = {}) {
   const getRoot = () => resolveRiverRoot(root);
   const statePath = () => join(getRoot(), 'river-state.jsonl');
+  const getImmuneLimits = () => immuneLimits ?? resolveImmuneLimits();
 
   /** 读取单条支流快照。 */
   async function getTributary(id) {
@@ -473,7 +477,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
         return record;
       });
       if (rows.length) {
-        enforceImmuneLimits(map, immuneLimits, nowMs);
+        enforceImmuneLimits(map, getImmuneLimits(), nowMs);
         await writeStateMap(filePath, map);
       }
       return { rows: rows.map((row) => map.get(row.id)), result };
@@ -484,7 +488,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
     const filePath = statePath();
     return enqueueWrite(filePath, async () => {
       const map = await readStateMap(filePath);
-      if (enforceImmuneLimits(map, immuneLimits, nowMs)) await writeStateMap(filePath, map);
+      if (enforceImmuneLimits(map, getImmuneLimits(), nowMs)) await writeStateMap(filePath, map);
     });
   }
 
@@ -655,7 +659,7 @@ export function createRiverStore({ root, immuneLimits = resolveImmuneLimits() } 
         updated_at: updatedAt,
       };
       map.set(key, next);
-      enforceImmuneLimits(map, immuneLimits, updatedAt);
+      enforceImmuneLimits(map, getImmuneLimits(), updatedAt);
       await writeStateMap(filePath, map);
       return map.get(key);
     });

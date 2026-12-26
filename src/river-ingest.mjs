@@ -23,7 +23,9 @@ import { resolveRiverLlmConfig } from './river-judge-llm.mjs';
 import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 import { buildSupersedeUpdates, isTemporaryExceptionText, normalizeRiverFactKey, normalizeSupersedeIds } from './river-policy.mjs';
 
-const DEFAULT_DATA_DIR = process.env.RIVER_DATA_DIR || join(process.cwd(), 'data');
+function resolveDefaultDataDir(env = process.env) {
+  return env?.RIVER_DATA_DIR || join(process.cwd(), 'data');
+}
 const MAX_TRANSCRIPT_CHARS = 16000;
 const TRANSCRIPT_OVERLAP_CHARS = 256;
 
@@ -306,9 +308,9 @@ export function createLlmRiverExtractor({
   };
 }
 
-function normalizeMessages(items) {
-  const assistantLabel = process.env.RIVER_ASSISTANT_NAME || 'Assistant';
-  const userLabel = process.env.RIVER_USER_NAME || 'User';
+function normalizeMessages(items, env = process.env) {
+  const assistantLabel = env?.RIVER_ASSISTANT_NAME || 'Assistant';
+  const userLabel = env?.RIVER_USER_NAME || 'User';
   const byKey = new Map();
   for (const item of Array.isArray(items) ? items : []) {
     const row = item?.row ?? item;
@@ -333,7 +335,7 @@ export async function ingestRiverDay({
   date,
   items,
   root,
-  dataDir = DEFAULT_DATA_DIR,
+  dataDir,
   extractor = null,
   minMessages = 8,
   minNewMessages = 12,
@@ -348,6 +350,7 @@ export async function ingestRiverDay({
   env = process.env,
   modeFile,
 } = {}) {
+  const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
   conversation = String(conversation ?? '').trim();
   date = String(date ?? '').trim();
   if (!conversation || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -356,20 +359,20 @@ export async function ingestRiverDay({
   // ingest 自动取代三档：显式参数 > river-mode.json.supersede >
   // RIVER_SUPERSEDE > 默认 shadow（误填误杀风险未测量前只旁观审计）。
   const resolvedSupersedeMode = supersedeMode === undefined
-    ? getRiverSupersedeConfig({ dataDir, modeFile, env }).supersedeMode
+    ? getRiverSupersedeConfig({ dataDir: resolvedDataDir, modeFile, env }).supersedeMode
     : String(supersedeMode).trim().toLowerCase();
   if (!['off', 'shadow', 'active'].includes(resolvedSupersedeMode)) {
     throw new RangeError("supersedeMode must be 'off', 'shadow' or 'active'");
   }
   const dayLimit = Number(maxPerDay);
   if (!Number.isSafeInteger(dayLimit) || dayLimit < 0) throw new RangeError('maxPerDay must be a non-negative integer');
-  const messages = normalizeMessages(items);
+  const messages = normalizeMessages(items, env);
   const receiptKey = String(turnKey ?? '').trim() || (force ? '' : digest(messages.map((message) => message.version)));
   if (messages.length < minMessages) {
     return { ok: true, skipped: 'too_few_messages', count: messages.length, added: 0, ids: [] };
   }
 
-  const rRoot = resolve(resolveProductionRiverRoot({ root, dataDir }));
+  const rRoot = resolve(resolveProductionRiverRoot({ root, dataDir: resolvedDataDir, env }));
   const activeDeletionIndex = deletionIndex ?? await loadDeletionIndex({ root: deletionRoot ?? rRoot, readOnly: true });
   const activeMessages = activeDeletionIndex?.count
     ? messages.filter((msg) => !isMessageDeleted(activeDeletionIndex, { conversation, messageId: msg.id, sourceKey: msg.key }))

@@ -26,6 +26,7 @@ import {
 } from './river-rerank.mjs';
 import { resolveRiverRoot } from './river-store.mjs';
 import { embed as defaultLocalEmbed } from './lib/vectors.mjs';
+import { LruMap } from './lib/lru-map.mjs';
 import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 
 export const COLD_ARCHIVE_FILENAME = 'cold-archive.jsonl';
@@ -55,8 +56,9 @@ function sha256Hex(text) {
   return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
 }
 
-// 按 mtimeMs + size 缓存冷档案，并对同版本并发加载复用 in-flight Promise
-const memCache = new Map();
+// 按 mtimeMs + size 缓存冷档案（LRU 有界），并对同版本并发加载复用 in-flight Promise
+export const MAX_COLD_ARCHIVE_CACHE_ENTRIES = 16;
+const memCache = new LruMap(MAX_COLD_ARCHIVE_CACHE_ENTRIES);
 const inFlightLoads = new Map();
 
 async function loadColdArchiveData(root) {

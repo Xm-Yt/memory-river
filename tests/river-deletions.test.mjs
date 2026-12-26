@@ -167,8 +167,23 @@ test('appendDeletion enforces idempotent op_id without duplicating entries', asy
     conversation: 'desktop:main',
     target_type: 'tributary',
     target_id: 'trib-1',
+    fingerprint: 'fp-1',
   });
   assert.deepEqual(retryAfter, first);
+
+  // Conflicting op_id with mismatched conversation, target_type, target_id, or fingerprint must throw OP_ID_CONFLICT
+  for (const conflicting of [
+    { conversation: 'private:other', target_type: 'tributary', target_id: 'trib-1', fingerprint: 'fp-1' },
+    { conversation: 'desktop:main', target_type: 'message', target_id: 'trib-1', fingerprint: 'fp-1' },
+    { conversation: 'desktop:main', target_type: 'tributary', target_id: 'trib-2', fingerprint: 'fp-1' },
+    { conversation: 'desktop:main', target_type: 'tributary', target_id: 'trib-1', fingerprint: 'fp-2' },
+    { conversation: 'desktop:main', target_type: 'tributary', target_id: 'trib-1', fingerprint: null },
+  ]) {
+    await assert.rejects(
+      () => appendDeletion({ root, op_id: 'op-idem-1', ...conflicting }),
+      (err) => err?.code === DELETION_ERROR_CODES.OP_ID_CONFLICT && err?.code === 'OP_ID_CONFLICT',
+    );
+  }
 
   const lines = (await readFile(paths.ledgerPath, 'utf8')).trimEnd().split('\n');
   assert.equal(lines.length, 2);

@@ -75,6 +75,7 @@ export const DELETION_ERROR_CODES = Object.freeze({
   INVALID_ENTRY: 'DELETION_LEDGER_INVALID_ENTRY',
   SEQ_GAP: 'DELETION_LEDGER_SEQ_GAP',
   DUPLICATE_OP_ID: 'DELETION_LEDGER_DUPLICATE_OP_ID',
+  OP_ID_CONFLICT: 'OP_ID_CONFLICT',
   HASH_CHAIN_BROKEN: 'DELETION_LEDGER_HASH_CHAIN_BROKEN',
   HASH_MISMATCH: 'DELETION_LEDGER_HASH_MISMATCH',
   CHECKPOINT_MISSING: 'DELETION_CHECKPOINT_MISSING',
@@ -856,6 +857,32 @@ export async function appendDeletion(input, options = {}) {
 
     const existing = state.byOpId.get(normalized.op_id);
     if (existing) {
+      const matchesExisting = existing.conversation === normalized.conversation
+        && existing.target_type === normalized.target_type
+        && existing.target_id === normalized.target_id
+        && existing.fingerprint === normalized.fingerprint;
+      if (!matchesExisting) {
+        throw createDeletionError(
+          DELETION_ERROR_CODES.OP_ID_CONFLICT,
+          `op_id conflict for ${normalized.op_id}: existing target or fingerprint does not match incoming request`,
+          {
+            op_id: normalized.op_id,
+            existing: {
+              conversation: existing.conversation,
+              target_type: existing.target_type,
+              target_id: existing.target_id,
+              fingerprint: existing.fingerprint,
+            },
+            incoming: {
+              conversation: normalized.conversation,
+              target_type: normalized.target_type,
+              target_id: normalized.target_id,
+              fingerprint: normalized.fingerprint,
+            },
+            ledgerPath: paths.ledgerPath,
+          },
+        );
+      }
       return { ...existing };
     }
 

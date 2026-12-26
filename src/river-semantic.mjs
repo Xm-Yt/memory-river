@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { writeAtomicText } from './lib/atomic-text.mjs';
+import { LruMap } from './lib/lru-map.mjs';
 
 import { createRiverStore, enqueueWrite, resolveRiverRoot } from './river-store.mjs';
 import { embed as defaultLocalEmbed, cosine as defaultCosine } from './lib/vectors.mjs';
@@ -85,7 +86,8 @@ export function resolveVectorCachePath({ root, cachePath } = {}) {
   return primary;
 }
 
-const vectorCacheSnapshots = new Map();
+export const MAX_VECTOR_CACHE_SNAPSHOTS = 32;
+const vectorCacheSnapshots = new LruMap(MAX_VECTOR_CACHE_SNAPSHOTS);
 const vectorCacheInFlight = new Map();
 
 /** 只读加载 sidecar 向量缓存；按 mtimeMs + size 复用内存快照并合并同版本并发加载；不存在或损坏返回 null。 */

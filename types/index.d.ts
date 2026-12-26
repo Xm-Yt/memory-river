@@ -198,7 +198,6 @@ export interface MemoryRiverUpdatePatch {
   factKey?: string | null;
   valid_to?: number | string | null;
   state_reason?: string;
-  occurred_at?: number | string;
   occurred_date?: string;
 }
 

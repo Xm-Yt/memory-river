@@ -21,6 +21,8 @@ jobs:
         run: npm run sanitize-check
       - name: Syntax check all ESM modules
         run: find src examples tests scripts -name "*.mjs" -print0 | xargs -0 -n1 node --check
+      - name: Type-check TypeScript declarations
+        run: npx --yes -p typescript tsc --noEmit
       - name: Run offline tests
         run: npm test
       - name: Run quickstart demo

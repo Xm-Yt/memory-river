@@ -17,6 +17,7 @@ import { buildSupersedeUpdates, isActiveTributary, isTemporaryExceptionText, isT
 
 import { createRiverStore, enqueueWrite, resolveRiverRoot } from './river-store.mjs';
 import { getRiverMode, resolveProductionRiverRoot } from './river-bridge.mjs';
+import { isDeleted, isTributaryDeleted, loadDeletionIndex } from './river-deletions.mjs';
 import {
   buildTributaryEmbeddingText,
   DEFAULT_SEMANTIC_MODEL,
@@ -56,10 +57,24 @@ export function extractMemoryTags(subject = '', fact = '') {
   return tags;
 }
 
-async function upsertSingleVectorCacheEntry({ root, trib, vector, model = DEFAULT_SEMANTIC_MODEL, nowMs = Date.now() }) {
+async function upsertSingleVectorCacheEntry({
+  root,
+  trib,
+  vector,
+  model = DEFAULT_SEMANTIC_MODEL,
+  nowMs = Date.now(),
+  deletionIndex = null,
+  deletionRoot,
+}) {
   const dir = resolveRiverRoot(root);
   const cachePath = resolve(dir, VECTOR_CACHE_FILENAME);
   return enqueueWrite(cachePath, async () => {
+    const activeDeletionIndex = deletionIndex ?? await loadDeletionIndex({ root: deletionRoot ?? dir, readOnly: true });
+    if (isTributaryDeleted(activeDeletionIndex, trib, { conversation: trib.conversation })) {
+      const err = new Error('Refused to write vector cache for tributary deleted in ledger');
+      err.code = 'deleted_in_ledger';
+      throw err;
+    }
     const cache = await readVectorCache({ cachePath });
     const existing = cache?.model === model ? cache : null;
     if (getValidCachedVector(existing, trib, { expectedModel: model })) return false;
@@ -105,11 +120,35 @@ export async function syncTributaryVector({
   embedTimeoutMs,
   model = DEFAULT_SEMANTIC_MODEL,
   nowMs = Date.now(),
+  deletionIndex = null,
+  deletionRoot,
 } = {}) {
   if (!tributary?.id || typeof embedFn !== 'function') {
     return { vectorUpdated: false, vectorPending: false };
   }
   const rRoot = resolveRiverRoot(root);
+  let activeDeletionIndex = deletionIndex;
+  if (!activeDeletionIndex) {
+    try {
+      activeDeletionIndex = await loadDeletionIndex({ root: deletionRoot ?? rRoot, readOnly: true });
+    } catch (error) {
+      return {
+        vectorUpdated: false,
+        vectorPending: false,
+        reason: 'deletion_ledger_unavailable',
+        vectorError: String(error?.code || error?.message || 'DELETION_LEDGER_ERROR').slice(0, 120),
+      };
+    }
+  }
+  if (isTributaryDeleted(activeDeletionIndex, tributary, { conversation: tributary.conversation })) {
+    return {
+      vectorUpdated: false,
+      vectorPending: false,
+      reason: 'deleted_in_ledger',
+      vectorError: 'deleted_in_ledger',
+    };
+  }
+
   const cache = await readVectorCache({ root: rRoot });
   if (getValidCachedVector(cache, tributary, { expectedModel: model })) {
     return { vectorUpdated: false, vectorPending: false };
@@ -121,6 +160,7 @@ export async function syncTributaryVector({
   });
   let vectorError = embedded.ok ? null : embedded.error;
   let vectorUpdated = false;
+  let rejectedReason = null;
   if (embedded.vector) {
     try {
       vectorUpdated = await upsertSingleVectorCacheEntry({
@@ -129,16 +169,79 @@ export async function syncTributaryVector({
         vector: embedded.vector,
         model,
         nowMs,
+        deletionIndex,
+        deletionRoot,
       });
     } catch (error) {
-      vectorError = String(error?.code || error?.message || 'vector_write_failed').slice(0, 120);
+      const code = String(error?.code || error?.message || 'vector_write_failed').slice(0, 120);
+      if (code === 'deleted_in_ledger') {
+        return {
+          vectorUpdated: false,
+          vectorPending: false,
+          reason: 'deleted_in_ledger',
+          vectorError: 'deleted_in_ledger',
+        };
+      }
+      if (error?.failClosed) {
+        rejectedReason = 'deletion_ledger_unavailable';
+      }
+      vectorError = code;
     }
   }
   return {
     vectorUpdated,
-    vectorPending: !embedded.vector || Boolean(vectorError),
+    vectorPending: rejectedReason ? false : (!embedded.vector || Boolean(vectorError)),
+    ...(rejectedReason ? { reason: rejectedReason } : {}),
     ...(vectorError ? { vectorError } : {}),
   };
+}
+
+function makeSameFactMatcher(key, title, body) {
+  const summary = body.startsWith(title) ? body : title + '：' + body;
+  return (row) => {
+    if (row?.fact_text !== undefined) return row.fact_text === body;
+    const oldSummary = String(row?.summary ?? '');
+    if (oldSummary === summary) return true;
+    const separator = oldSummary.indexOf('：');
+    return separator >= 0 && normalizeRiverFactKey(oldSummary.slice(0, separator)) === key &&
+      oldSummary.slice(separator + 1) === body;
+  };
+}
+
+function isFactWriteBlockedByDeletionLedger({
+  latest = [],
+  activeDeletionIndex,
+  conv,
+  key,
+  sameFact,
+  opId = '',
+  receiptKey = '',
+  nowMs = Date.now(),
+  id = '',
+}) {
+  if (!activeDeletionIndex || !activeDeletionIndex.count) return false;
+  if (key && isDeleted(activeDeletionIndex, { conversation: conv, target_type: 'fact', target_id: key })) {
+    return true;
+  }
+  if (id && isDeleted(activeDeletionIndex, { conversation: conv, target_type: 'tributary', target_id: id })) {
+    return true;
+  }
+  const sameKey = latest.filter((row) => row.conversation === conv && sameFactKey(row, key));
+  if (sameKey.length === 0) return false;
+  const byRecency = (a, b) => Number(b.valid_from ?? b.occurred_at) - Number(a.valid_from ?? a.occurred_at);
+  const current = sameKey.filter((row) => isActiveTributary(row, nowMs)).sort(byRecency);
+  const previous = current[0];
+  if (previous && isTributaryDeleted(activeDeletionIndex, previous, { conversation: conv })) {
+    return true;
+  }
+  if (opId || receiptKey) {
+    const recorded = sameKey.find((row) => (opId && row.op_id === opId)
+      || (receiptKey && row.write_turn_keys?.includes(receiptKey)));
+    if (recorded && isTributaryDeleted(activeDeletionIndex, recorded, { conversation: conv })) {
+      return true;
+    }
+  }
+  return sameKey.some((row) => sameFact(row) && isTributaryDeleted(activeDeletionIndex, row, { conversation: conv }));
 }
 
 /** 热账先按最新事实提交，向量在账本写锁外计算。 */
@@ -149,7 +252,7 @@ export async function syncWriteMemoryToRiver({
   opId = randomUUID(),
   turnKey = opId,
   nowMs = Date.now(),
-  dataDir = process.env.RIVER_DATA_DIR || './data',
+  dataDir,
   riverRoot,
   modeFile,
   env = process.env,
@@ -158,8 +261,11 @@ export async function syncWriteMemoryToRiver({
   embedFn = defaultLocalEmbed,
   embedTimeoutMs,
   model = DEFAULT_SEMANTIC_MODEL,
+  deletionIndex = null,
+  deletionRoot,
 } = {}) {
-  const mode = getRiverMode({ dataDir, modeFile, env });
+  const resolvedDataDir = dataDir ?? env?.RIVER_DATA_DIR ?? './data';
+  const mode = getRiverMode({ dataDir: resolvedDataDir, modeFile, env });
   if (mode !== 'active') {
     return { ok: true, synced: false, reason: 'river_not_active', mode, op_id: opId };
   }
@@ -174,30 +280,63 @@ export async function syncWriteMemoryToRiver({
   const conv = String(conversation ?? '').trim() || 'desktop:main';
   const policy = ['slow', 'immune', 'standard'].includes(decayPolicy) ? decayPolicy : 'slow';
   const setBy = String(decayPolicySetBy ?? '').trim().slice(0, 40);
-  const rRoot = resolve(resolveProductionRiverRoot({ root: riverRoot, dataDir, env }));
+  const rRoot = resolve(resolveProductionRiverRoot({ root: riverRoot, dataDir: resolvedDataDir, env }));
   const summary = body.startsWith(title) ? body : title + '：' + body;
   const receiptKey = String(turnKey ?? '').trim() || opId;
-  const sameFact = (row) => {
-    if (row?.fact_text !== undefined) return row.fact_text === body;
-    const oldSummary = String(row?.summary ?? '');
-    if (oldSummary === summary) return true;
-    const separator = oldSummary.indexOf('：');
-    return separator >= 0 && normalizeRiverFactKey(oldSummary.slice(0, separator)) === key &&
-      oldSummary.slice(separator + 1) === body;
-  };
+  const sameFact = makeSameFactMatcher(key, title, body);
   const id = 'trib-mem-' + formatCompactDate(nowMs) + '-' +
     sha256Hex(JSON.stringify([conv, key, opId])).slice(0, 24);
+
+  let activeDeletionIndex = deletionIndex;
+  if (!activeDeletionIndex) {
+    try {
+      activeDeletionIndex = await loadDeletionIndex({ root: deletionRoot ?? rRoot, readOnly: true });
+    } catch (error) {
+      return {
+        ok: false,
+        synced: false,
+        reason: 'deletion_ledger_unavailable',
+        errorCode: error?.code || 'DELETION_LEDGER_ERROR',
+        op_id: opId,
+      };
+    }
+  }
+  if (
+    isDeleted(activeDeletionIndex, { conversation: conv, target_type: 'fact', target_id: key })
+    || isDeleted(activeDeletionIndex, { conversation: conv, target_type: 'tributary', target_id: id })
+  ) {
+    return { ok: false, synced: false, reason: 'deleted_in_ledger', op_id: opId };
+  }
+
   const store = createRiverStore({ root: rRoot, immuneLimits: resolveImmuneLimits(env) });
 
   const { rows, result } = await store.writeTributaries((latest) => {
+    if (isFactWriteBlockedByDeletionLedger({
+      latest,
+      activeDeletionIndex,
+      conv,
+      key,
+      sameFact,
+      opId,
+      receiptKey,
+      nowMs,
+      id,
+    })) {
+      return { result: { conflict: 'deleted_in_ledger' } };
+    }
+
     const sameKey = latest.filter((row) => row.conversation === conv && sameFactKey(row, key));
     const byRecency = (a, b) => Number(b.valid_from ?? b.occurred_at) - Number(a.valid_from ?? a.occurred_at);
     const current = sameKey.filter((row) => isActiveTributary(row, nowMs)).sort(byRecency);
     const recorded = sameKey.find((row) => row.op_id === opId || row.write_turn_keys?.includes(receiptKey));
     const previous = current[0];
     const duplicate = sameFact(previous);
-    const damped = previous ? null : sameKey.filter((row) => row.flow_state === 'damped' &&
+    const rawDamped = previous ? null : sameKey.filter((row) => row.flow_state === 'damped' &&
       !row.superseded_by && !isTributaryExpired(row, nowMs)).sort(byRecency)[0];
+    const damped = rawDamped && !isTributaryDeleted(activeDeletionIndex, rawDamped, { conversation: conv })
+      ? rawDamped
+      : null;
+
     if (recorded && (recorded !== previous || !duplicate)) {
       const expired = !previous && recorded.flow_state === 'active' && !recorded.superseded_by &&
         isTributaryExpired(recorded, nowMs);
@@ -279,6 +418,8 @@ export async function syncWriteMemoryToRiver({
     embedTimeoutMs,
     model,
     nowMs,
+    deletionIndex,
+    deletionRoot,
   });
   return {
     ...receipt,
@@ -300,6 +441,41 @@ export function writeMemoryAndSyncRiver({
   ...options
 }) {
   return enqueueWrite(file, async () => {
+    const env = options.env ?? process.env;
+    const conv = String(options.conversation ?? '').trim() || 'desktop:main';
+    const resolvedDataDir = options.dataDir ?? env?.RIVER_DATA_DIR ?? './data';
+    const rRoot = resolve(resolveProductionRiverRoot({ root: options.riverRoot, dataDir: resolvedDataDir, env }));
+    const title = String(subject ?? '').trim();
+    const key = normalizeRiverFactKey(title);
+    const body = String(fact ?? '').trim();
+    const nowMs = options.nowMs ?? Date.now();
+    const sameFactRow = makeSameFactMatcher(key, title, body);
+
+    let activeDeletionIndex = options.deletionIndex ?? null;
+    if (!activeDeletionIndex) {
+      try {
+        activeDeletionIndex = await loadDeletionIndex({ root: options.deletionRoot ?? rRoot, readOnly: true });
+      } catch (error) {
+        return {
+          ok: false,
+          memoryWritten: false,
+          syncStatus: 'not_started',
+          reason: 'deletion_ledger_unavailable',
+          errorCode: error?.code || 'DELETION_LEDGER_ERROR',
+          retryable: false,
+        };
+      }
+    }
+    if (key && isDeleted(activeDeletionIndex, { conversation: conv, target_type: 'fact', target_id: key })) {
+      return {
+        ok: false,
+        memoryWritten: false,
+        syncStatus: 'not_started',
+        reason: 'deleted_in_ledger',
+        retryable: false,
+      };
+    }
+
     let opId;
     let unchanged;
     let policy;
@@ -312,7 +488,6 @@ export function writeMemoryAndSyncRiver({
         throw error;
       });
       const lines = existing.split('\n');
-      const key = normalizeRiverFactKey(subject);
       const index = lines.findIndex((row) => row.startsWith('- ') && row.includes('｜') &&
         normalizeRiverFactKey(row.slice(2, row.indexOf('｜'))) === key);
       const storedFact = lines[index]?.slice(lines[index].indexOf('｜') + 1)
@@ -327,6 +502,46 @@ export function writeMemoryAndSyncRiver({
       opId = unchanged ? marker[1] : randomUUID();
       writtenLine = unchanged ? lines[index].trimEnd() : line;
       plan = { action: index < 0 ? 'append' : 'update', index };
+
+      if (activeDeletionIndex.count > 0) {
+        const candidateId = 'trib-mem-' + formatCompactDate(nowMs) + '-' +
+          sha256Hex(JSON.stringify([conv, key, opId])).slice(0, 24);
+        const receiptKey = String(options.turnKey ?? '').trim() || opId;
+        let latestRows = [];
+        try {
+          latestRows = await createRiverStore({ root: rRoot, immuneLimits: resolveImmuneLimits(env) }).listAllTributaries();
+        } catch (error) {
+          return {
+            ok: false,
+            memoryWritten: false,
+            syncStatus: 'not_started',
+            reason: 'river_state_unavailable',
+            errorCode: error?.code || 'INVALID_RIVER_STATE',
+            retryable: false,
+          };
+        }
+        if (isFactWriteBlockedByDeletionLedger({
+          latest: latestRows,
+          activeDeletionIndex,
+          conv,
+          key,
+          sameFact: sameFactRow,
+          opId,
+          receiptKey,
+          nowMs,
+          id: candidateId,
+        })) {
+          return {
+            ok: false,
+            memoryWritten: false,
+            op_id: opId,
+            syncStatus: 'not_started',
+            reason: 'deleted_in_ledger',
+            retryable: false,
+          };
+        }
+      }
+
       saveOperation = (id) => {
         const currentText = (marker ? lines.filter((_, i) => i !== index + 1) : lines).join('\n');
         const annotatedLine = line + '\n<!-- river-memory-op ' + id + ' ' + policy + ' -->';
@@ -365,7 +580,7 @@ export function writeMemoryAndSyncRiver({
       op_id: opId,
       syncStatus: failed ? 'failed' : riverSync.reason === 'river_not_active' ? 'inactive' : 'synced',
       degraded: failed || Boolean(riverSync.vectorPending),
-      retryable: (failed && !['expired_operation', 'stale_or_conflicting_operation', 'fact_is_damped'].includes(riverSync.reason)) || Boolean(riverSync.vectorPending),
+      retryable: (failed && !['expired_operation', 'stale_or_conflicting_operation', 'fact_is_damped', 'deleted_in_ledger', 'deletion_ledger_unavailable'].includes(riverSync.reason)) || Boolean(riverSync.vectorPending),
       ...(unchanged ? { unchanged: true } : { updated: plan.action === 'update' }),
       riverSync,
     };

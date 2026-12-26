@@ -1,24 +1,11 @@
 /**
- * 上一个有记录的日子的最后几句原文 —— 给「醒来接上上一段」用。
+ * 上一个有记录的日子的最后几句原文 —— 给跨日续接上下文使用。
  *
- * 对话时间跨度提示示例：
- *   「你不在的时候我不在过日子，中间那段空白是真的没有。多醒几次不解决根本问题，
- *    但能让断口小一点。真要改，得让醒的时候能自己接着上一段，不是重新开工。」
- *
- * 病根不在「她忘了」，在**手上没有任何上一段的尾巴**：「今天早些时候」读今天的锚，
- * 「近几轮」读今天的日志，新的一天第一次开口时两边都是空的 —— 她只能从心智和观察里
- * 重新拼一个人出来，那正是「重新开工」。这里补的就是那截尾巴。
- *
- * 只给原文，不给摘要：摘要写的是「发生过什么」，她要的是「停在哪句话上」。
- *
- * 单独成一个模块是为了能真跑测试（`regress.mjs` 的 AF 组）：主模块一 import
- * 就会起服务器，测不了里面的函数。依赖从外面递进来（store / speakerFor），
- * 不在这里 import 任何会起进程的东西。
+ * 只给原文，不给摘要：保留上一次对话停在哪句话上，避免新的一天第一轮失去上下文衔接。
+ * 依赖从外部传入（store / speakerFor / 可选 historyFilter）。
  */
 
 /** 本地日期键，和 store 用的格式一致（YYYY-MM-DD）。 */
-import { filterStudyHistoryItems } from './study-history-filter.mjs';
-
 export function dayKey(now = new Date()) {
   const two = (n) => String(n).padStart(2, '0');
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
@@ -31,6 +18,7 @@ export async function lastStretch({
   blind = false,
   maxLines = 8,
   now = new Date(),
+  historyFilter = null,
 } = {}) {
   if (!store || typeof store.listDates !== 'function' || typeof store.readDate !== 'function') {
     throw Error('store with listDates/readDate required');
@@ -47,7 +35,8 @@ export async function lastStretch({
   } catch { day = ''; }
   if (!day) return null;
 
-  const items = filterStudyHistoryItems(await store.readDate(conversation, day).catch(() => []));
+  const rawItems = await store.readDate(conversation, day).catch(() => []);
+  const items = typeof historyFilter === 'function' ? historyFilter(rawItems) : rawItems;
   if (!Array.isArray(items) || items.length === 0) return null;
 
   // 日志里同一句话会记两遍（我发的，加一条收到的回声）。不去掉的话，

@@ -215,3 +215,113 @@ test('src/index.mjs preserves 100% backward compatibility with v0.2.2 river-brid
   });
   assert.match(composed.prompt, /# Main/);
 });
+
+test('river.update enforces conversation isolation, defaultConversation fallback, and immutable occurred_at', async (t) => {
+  const root = await tempRoot(t);
+  const nowMs = Date.UTC(2026, 11, 6, 16, 0, 0);
+  const riverA = createMemoryRiver({ root, conversation: 'private:alice' });
+  const riverB = createMemoryRiver({ root, conversation: 'private:bob' });
+
+  const w = await riverA.write({
+    id: 'trib-alice-1',
+    tags: ['阅读'],
+    summary: '睡前习惯看半小时科幻小说',
+    quote: '睡前看半小时科幻小说',
+    occurred_at: nowMs - 10_000,
+    importance: 4,
+    emotion_peak: 0.7,
+  }, { nowMs });
+  assert.equal(w.ok, true);
+
+  // Cross-conversation update via another instance (defaultConversation fallback) or explicit conversation override
+  const badPatch = await riverB.update('trib-alice-1', { summary: 'Bob篡改' });
+  assert.equal(badPatch.ok, false);
+  assert.equal(badPatch.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+
+  const badExplicit = await riverA.update({ id: 'trib-alice-1', conversation: 'private:bob' }, { summary: '显式跨会话篡改' });
+  assert.equal(badExplicit.ok, false);
+  assert.equal(badExplicit.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+
+  const badQuiet = await riverB.update('trib-alice-1', { action: 'quiet' });
+  assert.equal(badQuiet.ok, false);
+  assert.equal(badQuiet.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+
+  const badMerge = await riverB.update('trib-alice-1', { action: 'merge', targetId: 'trib-other', reason: 'cross merge' });
+  assert.equal(badMerge.ok, false);
+  assert.equal(badMerge.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+
+  // Changing occurred_at must fail explicitly
+  const badOccurredAt = await riverA.update('trib-alice-1', { occurred_at: nowMs + 999999 });
+  assert.equal(badOccurredAt.ok, false);
+  assert.equal(badOccurredAt.errorCode, BOUNDARY_ERROR_CODES.INVALID_INPUT);
+  assert.match(badOccurredAt.error, /occurred_at/);
+  assert.equal((await riverA.store.getTributary('trib-alice-1')).occurred_at, nowMs - 10_000);
+
+  // Passing the identical occurred_at is allowed
+  const sameOccurredAt = await riverA.update('trib-alice-1', {
+    occurred_at: nowMs - 10_000,
+    summary: '睡前习惯看半小时硬科幻小说',
+    nowMs: nowMs + 1000,
+  });
+  assert.equal(sameOccurredAt.ok, true);
+  assert.match(sameOccurredAt.tributary.summary, /硬科幻/);
+
+  // defaultConversation fallback catches missing-from-store deleted tributary as DELETED_IN_LEDGER
+  await riverA.delete({ id: 'trib-purged-1', nowMs: nowMs + 2000 });
+  const updatePurged = await riverA.update('trib-purged-1', { summary: '尝试更新已彻底移除的支流' });
+  assert.equal(updatePurged.ok, false);
+  assert.equal(updatePurged.errorCode, BOUNDARY_ERROR_CODES.DELETED_IN_LEDGER);
+});
+
+test('river.write returns structured CONVERSATION_MISMATCH on cross-conversation ID overwrite (single and batch)', async (t) => {
+  const root = await tempRoot(t);
+  const nowMs = Date.UTC(2026, 11, 6, 17, 0, 0);
+  const riverA = createMemoryRiver({ root, conversation: 'private:alice' });
+  const riverB = createMemoryRiver({ root, conversation: 'private:bob' });
+
+  const created = await riverA.write({
+    id: 'trib-shared-id',
+    tags: ['笔记'],
+    summary: 'Alice 的原始记录',
+    quote: 'Alice 的原始记录',
+    importance: 4,
+    emotion_peak: 0.7,
+  }, { nowMs });
+  assert.equal(created.ok, true);
+
+  // Single write cross-conversation overwrite returns structured CONVERSATION_MISMATCH (no thrown Error)
+  const singleConflict = await riverB.write({
+    id: 'trib-shared-id',
+    tags: ['笔记'],
+    summary: 'Bob 尝试跨会话覆写',
+    quote: 'Bob 尝试跨会话覆写',
+  }, { nowMs: nowMs + 1000 });
+  assert.equal(singleConflict.ok, false);
+  assert.equal(singleConflict.action, 'write');
+  assert.equal(singleConflict.id, 'trib-shared-id');
+  assert.equal(singleConflict.errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+  assert.match(singleConflict.error, /private:alice/);
+  assert.equal((await riverA.store.getTributary('trib-shared-id')).summary, 'Alice 的原始记录');
+
+  // Batch write rejects conflicting ID with CONVERSATION_MISMATCH while persisting valid siblings
+  const batchRes = await riverB.write([
+    {
+      id: 'trib-shared-id',
+      tags: ['笔记'],
+      summary: 'Bob 批量跨会话覆写',
+      quote: 'Bob 批量跨会话覆写',
+    },
+    {
+      id: 'trib-bob-only',
+      tags: ['音乐'],
+      summary: 'Bob 自己的有效记录',
+      quote: 'Bob 自己的有效记录',
+    },
+  ], { nowMs: nowMs + 2000 });
+  assert.equal(batchRes.ok, false);
+  assert.deepEqual(batchRes.written.map((row) => row.id), ['trib-bob-only']);
+  assert.equal(batchRes.rejected.length, 1);
+  assert.equal(batchRes.rejected[0].id, 'trib-shared-id');
+  assert.equal(batchRes.rejected[0].errorCode, BOUNDARY_ERROR_CODES.CONVERSATION_MISMATCH);
+  assert.equal((await riverA.store.getTributary('trib-shared-id')).summary, 'Alice 的原始记录');
+});

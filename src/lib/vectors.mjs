@@ -49,10 +49,21 @@ function makeAbortError(reason) {
 export function createBoundedEmbedder(
   runEmbed,
   {
-    maxConcurrency = Math.max(1, Math.round(Number(process.env.RIVER_EMBED_MAX_CONCURRENCY) || 2)),
-    maxQueue = Math.max(1, Math.round(Number(process.env.RIVER_EMBED_MAX_QUEUE) || 16)),
+    maxConcurrency,
+    maxQueue,
   } = {},
 ) {
+  const explicitMaxConcurrency = maxConcurrency !== undefined
+    ? Math.max(1, Math.round(Number(maxConcurrency) || 2))
+    : null;
+  const explicitMaxQueue = maxQueue !== undefined
+    ? Math.max(1, Math.round(Number(maxQueue) || 16))
+    : null;
+  const resolveMaxConcurrency = () => explicitMaxConcurrency
+    ?? Math.max(1, Math.round(Number(process.env.RIVER_EMBED_MAX_CONCURRENCY) || 2));
+  const resolveMaxQueue = () => explicitMaxQueue
+    ?? Math.max(1, Math.round(Number(process.env.RIVER_EMBED_MAX_QUEUE) || 16));
+
   let active = 0;
   const queue = [];
 
@@ -68,7 +79,8 @@ export function createBoundedEmbedder(
   }
 
   function drainQueue() {
-    while (active < maxConcurrency && queue.length > 0) {
+    const limit = resolveMaxConcurrency();
+    while (active < limit && queue.length > 0) {
       const item = queue.shift();
       item.detach();
       if (item.signal?.aborted) {
@@ -82,12 +94,12 @@ export function createBoundedEmbedder(
 
   async function acquire(signal) {
     if (signal?.aborted) throw makeAbortError(signal.reason);
-    if (active < maxConcurrency) {
+    if (active < resolveMaxConcurrency()) {
       active += 1;
       return;
     }
     pruneAborted();
-    if (queue.length >= maxQueue) {
+    if (queue.length >= resolveMaxQueue()) {
       const err = new Error('embed_queue_overflow');
       err.code = 'EMBED_QUEUE_OVERFLOW';
       throw err;
@@ -129,7 +141,12 @@ export function createBoundedEmbedder(
     }
   }
 
-  boundedEmbed.stats = () => ({ active, queued: queue.length, maxConcurrency, maxQueue });
+  boundedEmbed.stats = () => ({
+    active,
+    queued: queue.length,
+    maxConcurrency: resolveMaxConcurrency(),
+    maxQueue: resolveMaxQueue(),
+  });
   return boundedEmbed;
 }
 

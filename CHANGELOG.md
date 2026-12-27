@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (2026-12-27)
+
+- **Deletion ledger enforced on write paths**: `write` (single and batch), write-sync (`river-state`, `MEMORY.md`, and the vector cache), and `judgeRiverTurn` now refuse or skip targets already recorded in the deletion ledger. If the ledger cannot be read, these paths fail closed instead of writing. Reusing an `op_id` for a different conversation, target, or fingerprint now fails with `OP_ID_CONFLICT` instead of being treated as an idempotent replay.
+- **Conversation isolation**: `write`, `update`, `forgetMemory`, `quietMemory`, and `restoreMemory` reject a cross-conversation ID with `CONVERSATION_MISMATCH`, and deletion checks use the stored conversation. `update` falls back to the instance default conversation when none is given. `occurred_at` is immutable and is rejected if an update tries to change it.
+- **Judge supersede wired through post-turn**: `runRiverPostTurn` reads the supersede mode. When auto-supersede is off and the mode is shadow, verified supersede suggestions are returned as `wouldSupersede` and are not applied. The LLM judge prompt now asks for a `superseded` array and treats temporary exceptions as not long-term replacement. `JUDGE_SYSTEM_PROMPT` is exported.
+- **Composition and configuration**: `composeRiver` supports pluggable `sectionProviders`, and a provider error is isolated instead of failing composition. `RIVER_DATA_DIR`, `RIVER_ASSISTANT_NAME`, and `RIVER_USER_NAME` are read at call time rather than at import time. Recent-window anchors are bounded by an LRU map (`MAX_RECENT_WINDOW_ANCHORS = 512`).
+- **Types**: declarations now cover the `./cold-archive`, `./judge`, `./judge-llm`, `./ingest`, `./semantic`, `./rerank`, `./policy`, and `./write-sync` subpaths, and CI type-checks the declarations with `tsc --noEmit`.
+- **Removed unused internal modules**: three internal modules under `src/lib/` that were not part of the public exports were removed. `sanitize-check` now rejects those files if they reappear, and flags related private companion markers.
+- **Ablation**: the offline ablation eval now uses 48 synthetic cases across six scenarios and reports per-scenario metrics. In the published fixture results, group D F1 is 98.8% versus 50.0% for group A, and deletion leakage is 0.0% for groups B, C, and D.
+
 ## 0.3.1
 
 - **Semantic recall defaults to shadow (P-01)**: semantic recall now observes and writes `semantic-shadow-audit.jsonl` without changing recall results; missing vector cache degrades silently to rule-only recall and is recorded in the audit log.

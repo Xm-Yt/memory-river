@@ -1183,6 +1183,60 @@ export function isTributaryDeleted(index, tributary, { conversation } = {}) {
   return false;
 }
 
+/**
+ * 在删除账本跨进程文件锁内读取最新删除索引并执行回调，避免删除写入与侧车统计/审计并发交错。
+ * 若 governanceDir 尚未创建且处于只读模式，则在确认根目录存在后返回空索引而不创建空目录。
+ */
+export async function withDeletionLedgerLock(options, fn) {
+  const opts = typeof options === 'function' ? {} : (options ?? {});
+  const callback = typeof options === 'function' ? options : fn;
+  if (typeof callback !== 'function') {
+    throw createDeletionError(DELETION_ERROR_CODES.INVALID_INPUT, 'withDeletionLedgerLock requires a callback function');
+  }
+  const paths = resolveDeletionPaths(opts);
+  const readOnly = opts.readOnly !== false;
+  const repair = Symbol('checkpoint repair');
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let dirStat = null;
+    try {
+      dirStat = await lstat(paths.governanceDir);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    if (dirStat && (dirStat.isSymbolicLink() || !dirStat.isDirectory())) {
+      await loadDeletionIndex({ ...opts, readOnly: true });
+    }
+    if (!dirStat) {
+      // Governance dir does not exist yet: verify root exists so missing sandboxes still surface ENOENT,
+      // and avoid creating empty governance dirs on read-only checks.
+      const rootStat = await lstat(paths.root);
+      if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+        await loadDeletionIndex({ ...opts, readOnly: true });
+      }
+      const index = await loadDeletionIndex({ ...opts, readOnly: true });
+      return callback(index);
+    }
+
+    const result = await withCrossProcessFileLock(paths.ledgerPath, async () => {
+      const index = await loadDeletionIndex({ ...opts, readOnly: true });
+      if (!readOnly && index.last_seq > (index.checkpoint?.last_seq ?? 0)) return repair;
+      return callback(index);
+    }, {
+      createParent: false,
+      staleMs: opts.staleMs,
+      timeoutMs: opts.timeoutMs,
+    });
+    if (result !== repair) return result;
+    await loadDeletionIndex({ ...opts, readOnly: false });
+  }
+
+  throw createDeletionError(
+    DELETION_ERROR_CODES.WRITE_FAILED,
+    'Deletion ledger changed repeatedly during verification',
+  );
+}
+
 export default {
   GOVERNANCE_DIR_NAME,
   LEDGER_FILENAME,
@@ -1196,6 +1250,7 @@ export default {
   verifyDeletionLedger,
   appendDeletion,
   loadDeletionIndex,
+  withDeletionLedgerLock,
   isDeleted,
   isMessageDeleted,
   isTributaryDeleted,

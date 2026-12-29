@@ -5,7 +5,7 @@
 <br/>
 
 [![CI](https://github.com/Xm-Yt/memory-river/actions/workflows/ci.yml/badge.svg)](https://github.com/Xm-Yt/memory-river/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v0.3.0-ff7aa8?style=flat-square)](https://github.com/Xm-Yt/memory-river/releases/tag/v0.3.0)
+[![Release](https://img.shields.io/badge/Release-v0.5.0-ff7aa8?style=flat-square)](https://github.com/Xm-Yt/memory-river/releases/tag/v0.5.0)
 [![npm ready](https://img.shields.io/badge/npm-Package%20Ready-ff7aa8?style=flat-square&logo=npm&logoColor=white)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20.0.0-ff8fb8?style=flat-square&logo=node.js&logoColor=white)](package.json)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Types%20Built--in-f472b6?style=flat-square&logo=typescript&logoColor=white)
@@ -72,7 +72,7 @@ await river.delete({ id: 'trib-tea', reason: '用户要求彻底忘记' });
 git clone https://github.com/Xm-Yt/memory-river.git
 cd memory-river
 npm run quickstart      # 运行 Write -> Recall -> Quiet -> Restore -> Delete 完整离线演示
-npm test                # 运行 37 项离线回归与边界测试
+npm test                # 运行 65 项离线回归与边界测试
 npm run eval:ablation   # 运行 A/B/C/D 离线消融评测
 npm run sanitize-check  # 运行私域信息与密钥泄漏扫描
 ```
@@ -88,8 +88,9 @@ npm run sanitize-check  # 运行私域信息与密钥泄漏扫描
 | **SHA-256 删除账本** | `src/river-deletions.mjs` 维护物理隔离的 `memory-governance/river-deletions.jsonl` 与检查点，支持跨进程文件锁、幂等 `op_id`、`+1` 前滚恢复与 fail-closed 校验；已全链路接入热召回、冷档案、每日提炼与上下文拼装。 |
 | **生命周期与免疫衰减** | 支流状态分为 `active`、`damped`、`merged`，默认关闭自动截流（需显式 `allowAutoDamp: true`）；按相关度、重要度、情绪峰值与半衰期排序，`immune` 记忆受单会话/全局配额约束。 |
 | **三档渐进式开关** | 支持 `off` / `shadow` / `active`。`shadow` 模式仅执行 dry-run 检索与判定并落盘审计，零副作用验证后再切换 `active`。 |
-| **前缀缓存友好拼装** | `composeRiver()` 采用滞回窗口锚点（`1800`–`3200` 字符）分批滑动近期对话，减少模型前缀缓存失效。 |
-| **原话核验与可选检索** | 提炼阶段锚定 UTF-16 原文起止偏移；支持本地 ONNX 向量（`@huggingface/transformers`）、`/v1/rerank` 云端精排及冷档案兜底，共享 `RIVER_RETRIEVAL_DEADLINE_MS` 预算。 |
+| **前缀缓存友好拼装** | `composeRiver()` 采用滞回窗口锚点（`1800`–`3200` 字符）分批滑动近期对话，支持 `nativeHistory` 下的静/动态系统提示词分离（`systemLayout`）、隔夜短续轮与有界「今天早些时候」滑窗断层桥接（不挤占基线预算）。 |
+| **热/冷门控与事件结果配对** | 预算裁剪后通过 `classifyHotColdGate()` 执行脱敏热/冷置信度影子门控（零候选 ID 泄漏）；支持基于原话逐句核验的 `follows_event_id` 后续结果配对与删除尾段自动熔断。 |
+| **原话核验与可选检索** | 提炼阶段锚定 UTF-16 原文起止偏移；支持本地 ONNX 向量（`@huggingface/transformers`）、`/v1/rerank` 云端精排及冷档案兜底，共享 `RIVER_RETRIEVAL_DEADLINE_MS` 预算，召回统计写盘受删除账本跨进程锁复核。 |
 
 ### 三个用户边界动作（`src/river-boundaries.mjs`）
 

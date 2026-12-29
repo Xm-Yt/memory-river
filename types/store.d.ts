@@ -51,6 +51,7 @@ export interface Tributary {
   /** Current ingest and write-sync persist arrays. Legacy rows may contain a single ID. */
   supersedes?: string[] | string;
   supersede_reason?: string;
+  follows_event_id?: string | null;
   reopens?: string;
   valid_from?: number;
   fact_text?: string;
@@ -96,6 +97,7 @@ export interface TributaryInput {
   /** Use an array for new records. The store also accepts legacy snapshots. */
   supersedes?: string[] | string;
   supersede_reason?: string;
+  follows_event_id?: string | null;
   reopens?: string;
   valid_from?: number;
   fact_text?: string;
@@ -242,6 +244,12 @@ export declare function enqueueWrite<T>(
 ): Promise<T>;
 
 export declare function resolveRiverRoot(root?: string): string;
+
+export declare function validRiverFollowUp(
+  parent: Partial<Tributary> | null | undefined,
+  child: Partial<Tributary> | null | undefined,
+  nowMs?: number,
+): boolean;
 
 export declare function createRiverStore(options?: {
   root?: string;

@@ -15,7 +15,7 @@ import { appendFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { writeAtomicText } from './lib/atomic-text.mjs';
 
-import { createRiverStore, enqueueWrite } from './river-store.mjs';
+import { createRiverStore, enqueueWrite, validRiverFollowUp } from './river-store.mjs';
 import { isTributaryExpired } from './river-recall.mjs';
 import { getRiverSupersedeConfig, resolveProductionRiverRoot } from './river-bridge.mjs';
 import { refreshRiverVectorCache } from './river-semantic.mjs';
@@ -225,6 +225,7 @@ const EXTRACT_SYSTEM_PROMPT = [
   '',
   '【字段标准】',
   '- `supersedes`：可选，默认省略或空数组。仅当这条新记忆是已有支流的长期变更或纠错（偏好改了、事实说错了、约定改期作废旧版）时，填被取代的已有支流 id（只能从【已有支流清单】里选）；被填的旧支流会被标记失效、不再召回。临时例外（「今天破例」「就这一次」）绝不能填 supersedes——一次破例不取代长期偏好。拿不准就不要填。',
+  '- `follows_event_id`：可选，默认省略。仅当这条新记忆是【已有支流清单】中某件事的明确后续进展/结果（如已和解、已解决、已完成、已取消、已改期等，且原话有明确肯定依据）时，填对应的已有支流 id；不取代原事件。拿不准就不要填。',
   '- `emotion_peak`：0.45 ~ 1.0，衡量这一刻的情绪张力（0.5 温和触动，0.75 明显开心/委屈/认真，0.9+ 强烈心动/争执/深刻约定）。',
   '- `importance`：3 ~ 5 的整数（3 值得留档的小约定/趣事，4 重要经历或态度表白，5 里程碑级关系节点）。低于 3 的不要输出。',
   '- `quote` 必须一字不差摘自原文，用于事后本地核验；编造或改写会导致该条被直接丢弃。',
@@ -242,11 +243,116 @@ function validateTributaries(candidates) {
           && (!Array.isArray(candidate.supersedes)
             || !candidate.supersedes.every((id) => typeof id === 'string')))
         || (candidate.fact_key !== undefined && typeof candidate.fact_key !== 'string')
+        || (candidate.follows_event_id !== undefined && candidate.follows_event_id !== null && typeof candidate.follows_event_id !== 'string')
         || !Number.isInteger(candidate.importance) || !Number.isFinite(candidate.emotion_peak)) {
       throw new Error('Invalid River extraction schema: malformed tributary');
     }
   }
   return candidates;
+}
+
+// A summary can state several results. Each needs affirmative evidence in
+// the quoted span. Personal relief alone never establishes reconciliation.
+const OUTCOMES = {
+  mutual: /和解了|已和解|达成和解|和好了|重归于好/,
+  closure: /解开了误会|翻篇了|已翻篇|就此翻篇|说开了/,
+  relief: /释怀了|已释怀|放下了|没再计较|消气了|没生气了|不生气了/,
+  assent: /同意了|接受了|达成一致|谈妥了|商量好了/,
+  withdrawal: /不再反对|不反对了/,
+  cancellation: /取消了|决定取消|作罢了/,
+  retraction: /撤回了|收回了/,
+  changed: /改口了|改变了主意|改主意了|改变主意了/,
+  revision: /改成了|改为|决定改|改到/,
+  fulfilled: /兑现了|履行了/,
+  forgiven: /原谅了/,
+  completed: /完成了/,
+  resolved: /解决了/,
+};
+
+function uncertainProgress(clause, lead, tail) {
+  const rest = clause.replace(/不再反对|不反对了|没生气了|不生气了|没再计较|不跟你计较/gu, '');
+  if (/[没未不无否吗？?]|吧[。！!，,；;]*$|才怪|哪有|何曾|怎么可能|可能|打算|准备|计划|希望|仍然|依然|早就/u.test(rest)) return true;
+  // Negation/reporting can precede the selected quote. An unrelated later
+  // question is not a question about the outcome.
+  if (/如果|假如|要是|假设|是否|能否|据说|复述|重复|重申|以为|再说一遍|反话|听说|[“”「」『』"‘’]|(?:没|未|不|别).{0,6}(?:说|认为|表示|承认|觉得|当成|代表|意味)/u.test(lead + clause)) return true;
+  const next = tail.trimStart().split(/[，,。！？!?；;\n]/u, 1)[0];
+  if (/才怪|个鬼|才不是|开个?玩笑|骗你的|说反了|这话我没说|想得美|不是真的|当我没说|反话|^[”」』"]/u.test(next)) return true;
+  return /(?:并不|还?没|尚未|根本不|仍未).{0,6}(?:和解|和好|同意|接受|解决|原谅|翻篇|释怀|改口|放下|完成|取消|谈妥|说开)/u.test(next);
+}
+
+function progressClaims(text, [start, end] = [0, text.length]) {
+  const claims = [];
+  for (const sentence of text.matchAll(/[^。！？!?；;\n]+[。！？!?；;]*/gu)) {
+    const body = sentence[0];
+    if (sentence.index + body.length <= start || sentence.index >= end) continue;
+    for (const part of body.matchAll(/[^，,]+[，,]*/gu)) {
+      const offset = sentence.index + part.index;
+      const clause = part[0];
+      if (offset + clause.length <= start || offset >= end) continue;
+      for (const [kind, pattern] of Object.entries(OUTCOMES)) {
+        const match = pattern.exec(clause);
+        if (!match) continue;
+        const at = offset + match.index;
+        if (at < start || at + match[0].length > end) continue;
+        if (uncertainProgress(clause, body.slice(0, part.index), text.slice(offset + clause.length))) return [];
+        claims.push({ kind, sentence: body, clause });
+      }
+    }
+  }
+  return claims;
+}
+
+// Match independent details anywhere in the event description, not the
+// wording immediately next to the tag. Remove generic boilerplate and the tag itself.
+function eventDetails(text, tag) {
+  const parts = text.split(tag).flatMap((s) => s.split(/双方|这件事|那件事|进行了|关于|讨论|争执|安排|[^\p{L}\p{N}]+/u));
+  return new Set(parts.flatMap((part) => [...summaryBigrams(part)]));
+}
+
+/**
+ * 核验候选新支流是否构成对已有事件 parent 的已确证后续结果（逐分句肯定依据 + 唯一事件锚定）。
+ */
+export function verifyFollowUpProgress(parent, row, nowMs, message, peers = []) {
+  if (!validRiverFollowUp(parent, row, nowMs) || typeof parent.quote !== 'string' || !parent.quote.trim()
+      || typeof parent.summary !== 'string' || !Array.isArray(parent.tags) || String(row.summary ?? '').length > 116) {
+    return false;
+  }
+  const old = parent.quote + '\n' + parent.summary;
+  if (normalizeForQuoteMatch(old).includes(normalizeForQuoteMatch(row.quote))
+      || jaccardBigrams(parent.summary, row.summary) === 1) {
+    return false;
+  }
+
+  const source = String(message?.rawText ?? message?.text ?? '');
+  const span = Array.isArray(row.offset) && row.offset.length === 2 ? row.offset : [0, source.length];
+  const evidence = progressClaims(source, span);
+  const claims = progressClaims(row.summary);
+  if (!claims.length || !evidence.length) return false;
+  const supported = new Set(evidence.map((c) => c.kind));
+  if (claims.some((c) => !supported.has(c.kind))) return false;
+  const jointRelief = (c) => c.kind === 'relief' && /双方|我们|咱俩|我俩|咱们/u.test(c.clause);
+  if (claims.some(jointRelief) && !evidence.some(jointRelief)) return false;
+  if (evidence.some((c) => /(?:我跟|我和|我与)(?!你|您).{1,8}(?:和解|和好|说开|谈妥)/u.test(c.clause))) return false;
+  const prior = new Set(progressClaims(old).map((c) => c.kind));
+  if (prior.has('mutual')) prior.add('closure');
+  if (claims.every((c) => prior.has(c.kind))) return false;
+
+  const predecessors = new Set((Array.isArray(peers) ? peers : []).map((p) => p?.follows_event_id).filter(Boolean));
+  if (predecessors.has(parent.id)) return false;
+  return (Array.isArray(row.tags) ? row.tags : []).some((tag) => {
+    if (tag.length < 2 || !parent.tags.includes(tag) || !parent.summary.includes(tag)) return false;
+    if ((Array.isArray(peers) ? peers : []).some((p) => p.id !== parent.id && !predecessors.has(p.id)
+        && p.tags?.includes(tag) && p.summary?.includes(tag))) return false;
+    const competing = /另[一个件次边]|其他|下周|下次|换个话题|朋友的|与.+无关/u;
+    if ([...claims, ...evidence].some((c) => competing.test(c.sentence))) return false;
+    if (source.includes(tag) && evidence.some((c) => !c.sentence.includes(tag))) return false;
+    const details = eventDetails(parent.summary, tag);
+    const matches = (sentence) => sentence.includes(tag)
+      && [...eventDetails(sentence, tag)].filter((term) => details.has(term)).length >= 2;
+    // A two-character tag alone is too broad for an implicit reference.
+    return claims.every((c) => matches(c.sentence))
+      && (tag.length >= 3 || evidence.some((c) => matches(c.sentence)));
+  });
 }
 
 export function createLlmRiverExtractor({
@@ -550,6 +656,20 @@ export async function ingestRiverDay({
         if (entry.fact_key === undefined) delete entry.fact_key;
         if (effectiveSupersedeTargets.length) {
           entry.supersedes = effectiveSupersedeTargets.map((row) => row.id);
+        }
+        const requestedFollowUpId = typeof cand.follows_event_id === 'string' ? cand.follows_event_id.trim() : '';
+        if (requestedFollowUpId) {
+          const activePeers = conversationRows.filter((row) => isCurrentTributary(row, conversation, nowMs));
+          const followParent = activePeers.find((row) => row.id === requestedFollowUpId);
+          if (followParent && verifyFollowUpProgress(
+            followParent,
+            { ...entry, offset: [start, end] },
+            nowMs,
+            matchedMsg,
+            activePeers,
+          )) {
+            entry.follows_event_id = followParent.id;
+          }
         }
 
         if (isTributaryDeleted(latestDeletionIndex, entry, { conversation })

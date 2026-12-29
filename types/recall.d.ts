@@ -206,6 +206,10 @@ export declare function isTributaryExpired(
   nowMs?: number,
 ): boolean;
 
+export declare function getSemanticHighBandIds(
+  semanticMeta: SemanticRecallMetadata | null | undefined,
+): string[];
+
 export declare function parseValidOccurredMs(raw: unknown): number;
 
 export declare function isFutureTimestamp(

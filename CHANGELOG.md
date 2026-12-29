@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 (2026-12-29)
+
+- **Static/dynamic system prompt layout (`systemLayout` & `nativeHistory`)**: `composeRiver` now supports `nativeHistory: true` (emitting structured `historyMessages`) and separates static prefix sections (`STATIC_SYSTEM_SECTION_NAMES` defaulting to `主河道`, plus `static: true` or `staticSectionNames`) from dynamic tail sections into `systemLayout: { staticSystemPrompt, dynamicSystemPrompt, userTurnPrompt }` for stronger LLM prompt prefix-cache stability.
+- **Shadow-first hot/cold confidence gate (`classifyHotColdGate`)**: evaluates post-budget presented hot rows (intersected with recalled IDs, excluding pinned/damped/deleted/cross-conversation items) against active non-degraded semantic high-band (`getSemanticHighBandIds`, tracked via module-private `WeakMap`) and active non-degraded rerank. Attaches sanitized counts/reasons to `composed.river.coldArchive.hotColdGate` and writes `cold-gate-shadow-audit.jsonl` without ever exposing candidate IDs.
+- **Sliding-window gap bridge & overnight short-turn continuity**:
+  - When hysteresis window trimming drops earlier-today rows, `composeRiver` builds a bounded `今天早些时候` section (up to 6 rows / 800 chars, marking truncated lines with `truncatedOriginal: true`) with a strict baseline-budget preservation guard so it never crowds out `近几轮` or core sections.
+  - On short first round-trips (`<= 240` chars with verified `sayMessageIds` direct reply), `composeRiver` retains `上一次说到哪儿` (`lastStretch` now also returns original source `items`) and automatically drops it under tight budgets to protect `近几轮`.
+- **Verified event outcomes (`follows_event_id`)**:
+  - `river-store.mjs` exports `validRiverFollowUp` and enforces it on writes when `follows_event_id` is set.
+  - `river-ingest.mjs` exports `verifyFollowUpProgress` and verifies affirmative, non-negated, corroborated follow-up claims against unambiguous parent events before linking `follows_event_id`.
+  - `composeRiver` pairs unambiguous verified follow-up outcomes (`｜后续：...`) onto recalled hot hits, deduplicates overlapping recalls, and suppresses pairing when a chain forks or a downstream tail is hard-deleted in the deletion ledger.
+- **Recall performance & locked deletion-rechecked stats**:
+  - `river-recall.mjs` prepares rule-query CJK bigrams, ASCII words, content chars, and tag sets once per recall pass across all candidates (`prepareRuleQuery` / `scoreRuleTrigger`).
+  - `river-deletions.mjs` exports `withDeletionLedgerLock`; `recordRecalls` now accepts `sources` + `deletionRoot` to re-verify deletion visibility under the cross-process governance lock before persisting stats; `drainPendingRecallStats()` enables clean shutdown draining.
+
 ## 0.4.0 (2026-12-27)
 
 - **Deletion ledger enforced on write paths**: `write` (single and batch), write-sync (`river-state`, `MEMORY.md`, and the vector cache), and `judgeRiverTurn` now refuse or skip targets already recorded in the deletion ledger. If the ledger cannot be read, these paths fail closed instead of writing. Reusing an `op_id` for a different conversation, target, or fingerprint now fails with `OP_ID_CONFLICT` instead of being treated as an idempotent replay.

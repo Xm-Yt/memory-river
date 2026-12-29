@@ -5,7 +5,7 @@ export const RIVER_SECTION_SEPARATOR = '\n\n---\n\n';
 // 最先被裁。自定义 sectionProvider 也可在 section.priority 上显式指定数字优先级。
 const priority = new Map([
   ['近几轮', 0], ['记忆检索状态', 0.5], ['上一次说到哪儿', 1],
-  ['今日置顶', 2], ['记忆支流', 3], ['冷档案回忆', 3],
+  ['今日置顶', 2], ['记忆支流', 3], ['冷档案回忆', 3], ['今天早些时候', 4.5],
 ]);
 
 function sectionPriority(section) {
@@ -41,7 +41,7 @@ export function budgetRiverSections(sections, limit) {
     if (section.rows && section.rows.length > 1) {
       const retained = [];
       let body = section.heading;
-      const tail = section.name === '近几轮';
+      const tail = section.name === '近几轮' || section.name === '今天早些时候';
       const rows = tail ? section.rows.toReversed() : section.rows;
       for (const row of rows) {
         const size = body.length + 1 + row.line.length;

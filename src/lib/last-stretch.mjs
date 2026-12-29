@@ -36,7 +36,11 @@ export async function lastStretch({
   if (!day) return null;
 
   const rawItems = await store.readDate(conversation, day).catch(() => []);
-  const items = typeof historyFilter === 'function' ? historyFilter(rawItems) : rawItems;
+  const wrapped = (Array.isArray(rawItems) ? rawItems : []).map((source) => ({
+    row: source?.row ?? source,
+    __source: source,
+  }));
+  const items = typeof historyFilter === 'function' ? historyFilter(wrapped) : wrapped;
   if (!Array.isArray(items) || items.length === 0) return null;
 
   // 日志里同一句话会记两遍（我发的，加一条收到的回声）。不去掉的话，
@@ -53,7 +57,11 @@ export async function lastStretch({
     if (!body) continue;
     if (blind && row.self) continue;
     if (!row.self && selfKeys.has(`${row.at}|${body}`)) continue;
-    rows.push({ at: Number(row.at ?? 0), line: `${speakerFor(conversation, row)}：${body}` });
+    rows.push({
+      at: Number(row.at ?? 0),
+      source: item.__source ?? item,
+      line: `${speakerFor(conversation, row)}：${body}`,
+    });
   }
   if (rows.length === 0) return null;
   rows.sort((a, b) => a.at - b.at);
@@ -65,6 +73,7 @@ export async function lastStretch({
     label: `${m} 月 ${dd} 日`,
     at: rows.at(-1).at,
     lines: tail.map((item) => item.line),
+    items: tail.map((item) => item.source),
   };
 }
 

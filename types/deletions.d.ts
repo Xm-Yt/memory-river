@@ -159,6 +159,11 @@ export declare function loadDeletionIndex(
   options?: DeletionPathOptions & { readOnly?: boolean },
 ): Promise<DeletionIndex>;
 
+export declare function withDeletionLedgerLock<T>(
+  options: (DeletionPathOptions & { readOnly?: boolean; staleMs?: number; timeoutMs?: number }) | ((index: DeletionIndex) => Promise<T> | T),
+  fn?: (index: DeletionIndex) => Promise<T> | T,
+): Promise<T>;
+
 export declare function isDeleted(index: DeletionIndex, query: DeletionQuery): boolean;
 export declare function isDeleted(query: DeletionQuery, index: DeletionIndex): boolean;
 export declare function isDeleted(
@@ -190,6 +195,7 @@ declare const _default: {
   verifyDeletionLedger: typeof verifyDeletionLedger;
   appendDeletion: typeof appendDeletion;
   loadDeletionIndex: typeof loadDeletionIndex;
+  withDeletionLedgerLock: typeof withDeletionLedgerLock;
   isDeleted: typeof isDeleted;
   isMessageDeleted: typeof isMessageDeleted;
   isTributaryDeleted: typeof isTributaryDeleted;

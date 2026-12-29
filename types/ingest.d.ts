@@ -9,6 +9,7 @@ export interface RiverExtractedTributary {
   emotion_peak: number;
   fact_key?: string;
   supersedes?: string[];
+  follows_event_id?: string | null;
 }
 
 export interface RiverExtractorInput {
@@ -101,5 +102,13 @@ export type IngestRiverDayResult = {
       vectorRefresh: RiverIngestVectorRefresh | null;
     }
 );
+
+export declare function verifyFollowUpProgress(
+  parent: Record<string, unknown>,
+  row: Record<string, unknown>,
+  nowMs: number,
+  message: Record<string, unknown>,
+  peers?: Array<Record<string, unknown>>,
+): boolean;
 
 export declare function ingestRiverDay(options: IngestRiverDayOptions): Promise<IngestRiverDayResult>;

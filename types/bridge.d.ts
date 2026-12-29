@@ -13,6 +13,7 @@ import type { Tributary } from './store.js';
 
 export declare const VALID_RIVER_MODES: Set<RiverMode>;
 export declare const MAX_RECENT_WINDOW_ANCHORS: number;
+export declare const STATIC_SYSTEM_SECTION_NAMES: ReadonlySet<string>;
 export declare const RECENT_CHAR_BUDGET: number;
 export declare const RECENT_CHAR_LOW_WATER: number;
 export declare const RECENT_CHAR_HIGH_WATER: number;
@@ -133,12 +134,47 @@ export interface ComposeRiverSection {
   body: string;
   chars?: number;
   trimable?: boolean;
+  static?: boolean;
   priority?: number;
   placement?: ComposeRiverSectionPlacement;
   heading?: string;
   rows?: Array<Record<string, unknown>>;
   reflectionRules?: unknown[];
   [key: string]: unknown;
+}
+
+export interface ComposeRiverSystemLayout {
+  staticSystemPrompt: string;
+  dynamicSystemPrompt: string;
+  userTurnPrompt: string;
+}
+
+export interface ComposeRiverHistoryMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface HotColdGateOptions {
+  conversation?: string;
+  presentedHotItems?: RecalledTributaryItem[];
+  recalledIds?: Set<string> | string[] | null;
+  totalHotCount?: number | null;
+  todayTopIds?: Set<string>;
+  deletionIndex?: DeletionIndex | null;
+  semantic?: SemanticRecallMetadata | null;
+  highBandIds?: string[] | null;
+  rerank?: RerankRecallMetadata | null;
+}
+
+export interface HotColdGateResult {
+  hasHotHit: boolean;
+  wouldSkipCold: boolean;
+  reason: string;
+  strongHotCount: number;
+  presentableHotCount: number;
+  totalHotCount: number;
+  highBandActive: boolean;
+  rerankActive: boolean;
 }
 
 export interface ComposeRiverSectionProviderContext {
@@ -214,12 +250,17 @@ export interface ComposeRiverOptions {
   sectionProviders?: ComposeRiverSectionProvider[];
   historyFilter?: ((items: Array<Record<string, unknown>>) => Array<Record<string, unknown>>) | null;
   speakerFor?: ((conversation: string, row: Record<string, unknown>, isOwner?: boolean) => string) | null;
+  nativeHistory?: boolean;
+  staticSectionNames?: Iterable<string> | null;
+  scheduleRecallStats?: (task: () => Promise<unknown> | unknown) => Promise<unknown> | unknown;
   env?: Record<string, string | undefined>;
 }
 
 export interface ComposeRiverResult {
   conversation: string;
   prompt: string;
+  systemLayout?: ComposeRiverSystemLayout;
+  historyMessages?: ComposeRiverHistoryMessage[];
   sections: Array<{ name: string; chars: number }>;
   reflectionRules: unknown[];
   budget: {
@@ -283,6 +324,7 @@ export interface RunRiverPostTurnOptions {
   llmJudge?: JudgeCallback;
   allowAutoDamp?: boolean;
   allowAutoSupersede?: boolean;
+  scheduleRecallStats?: (task: () => Promise<unknown> | unknown) => Promise<unknown> | unknown;
 }
 
 export interface RunRiverPostTurnResult {
@@ -304,6 +346,10 @@ export interface RunRiverPostTurnResult {
 export declare function isMemorySeekingQuery(text?: string): boolean;
 
 export declare function resetRecentWindowAnchors(): void;
+
+export declare function drainPendingRecallStats(): Promise<void>;
+
+export declare function classifyHotColdGate(options?: HotColdGateOptions): HotColdGateResult;
 
 export declare function resolveSectionProviders(
   sectionProviders: ComposeRiverSectionProvider[] | undefined,

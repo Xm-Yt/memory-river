@@ -372,6 +372,24 @@ function appendStateHistory(prevHistory, event) {
   return list;
 }
 
+/**
+ * 判断 child 是否可以作为 parent 的已核验后续结果（关联两条独立来源的活跃支流，不取代原事实）。
+ */
+export function validRiverFollowUp(parent, child, nowMs = Date.now()) {
+  const source = (row) => String(row?.source_message_id || row?.source_message_key || '').trim();
+  const parentAt = toMs(parent?.occurred_at);
+  const childAt = toMs(child?.occurred_at);
+  return Boolean(
+    parent && child && parent.id !== child.id
+    && parent.conversation && parent.conversation === child.conversation
+    && isActiveTributary(parent, nowMs) && isActiveTributary(child, nowMs)
+    && Number.isFinite(parentAt) && Number.isFinite(childAt)
+    && parentAt < childAt && childAt <= nowMs
+    && source(parent) && source(child) && source(parent) !== source(child)
+    && !(parent.source_message_key && parent.source_message_key === child.source_message_key),
+  );
+}
+
 export function createRiverStore({ root, immuneLimits } = {}) {
   const getRoot = () => resolveRiverRoot(root);
   const statePath = () => join(getRoot(), 'river-state.jsonl');
@@ -473,6 +491,11 @@ export function createRiverStore({ root, immuneLimits } = {}) {
       const { entries = [], result } = plan([...map.values()]);
       const rows = entries.map((entry) => {
         const record = buildTributaryRecord(entry, map);
+        const parentId = record.follows_event_id;
+        if (parentId != null && parentId !== map.get(record.id)?.follows_event_id
+            && (typeof parentId !== 'string' || !validRiverFollowUp(map.get(parentId), record, nowMs))) {
+          throw new Error('Invalid follows_event_id');
+        }
         map.set(record.id, record);
         return record;
       });

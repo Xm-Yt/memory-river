@@ -9,3 +9,4 @@ import './river-hardening.test.mjs';
 import './river-ingest.test.mjs';
 import './river-llm.test.mjs';
 import './river-supersede.test.mjs';
+import './river-v05-features.test.mjs';

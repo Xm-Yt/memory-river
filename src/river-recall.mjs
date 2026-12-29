@@ -61,6 +61,14 @@ export const DEFAULT_MIN_TRIGGER = 0.15;
 export const DEFAULT_MIN_TAGLESS_TEXT_SCORE = 0.38;
 export const CAUSALITY_TOLERANCE_MS = 60_000;
 
+const SEMANTIC_HIGH_BAND_IDS = new WeakMap();
+
+/** 仅在进程内存内读取语义高段过门 ID，不进入公开诊断或审计序列化对象。 */
+export function getSemanticHighBandIds(semanticMeta) {
+  if (!semanticMeta || typeof semanticMeta !== 'object') return [];
+  return SEMANTIC_HIGH_BAND_IDS.get(semanticMeta) ?? [];
+}
+
 /** 解析合法正时间戳（毫秒），非法或非正值返回 NaN。 */
 export function parseValidOccurredMs(raw) {
   if (raw === null || raw === undefined || raw === '') return Number.NaN;
@@ -260,17 +268,36 @@ export function computeTimeDecay(tributary, {
   };
 }
 
-/** 计算单条支流的标签命中与查询文本相关度（V0.2 误报校准版）。 */
-export function evaluateTrigger(tributary, { matchedTags = [], query = '' } = {}) {
-  const itemTags = Array.isArray(tributary?.tags)
-    ? tributary.tags.map((t) => String(t ?? '').trim()).filter(Boolean)
-    : [];
+// 同一次召回的输入不会随支流变动；只在本次规则匹配中复用，不跨轮缓存。
+function prepareRuleQuery(query, matchedTags) {
   const normMatchedSet = new Set(
     (Array.isArray(matchedTags) ? matchedTags : [])
       .map((t) => norm(t))
       .filter(Boolean),
   );
   const normQuery = norm(query);
+  const qBigrams = queryCjkBigrams(query);
+  const bigTotal = qBigrams.reduce((total, [, count]) => total + count, 0);
+  return {
+    query,
+    normMatchedSet,
+    normQuery,
+    qBigrams,
+    bigTotal,
+    qWords: asciiWords(query),
+    qChars: new Set(contentChars(query)),
+  };
+}
+
+/** 计算单条支流的标签命中与查询文本相关度（V0.2 误报校准版）。 */
+export function evaluateTrigger(tributary, { matchedTags = [], query = '' } = {}) {
+  return scoreRuleTrigger(tributary, prepareRuleQuery(query, matchedTags));
+}
+
+function scoreRuleTrigger(tributary, { query, normMatchedSet, normQuery, qBigrams, bigTotal, qWords, qChars }) {
+  const itemTags = Array.isArray(tributary?.tags)
+    ? tributary.tags.map((t) => String(t ?? '').trim()).filter(Boolean)
+    : [];
 
   const hitTags = [];
   for (const tag of itemTags) {
@@ -299,12 +326,9 @@ export function evaluateTrigger(tributary, { matchedTags = [], query = '' } = {}
     const normCand = norm(candidateRaw);
     if (normCand) {
       // 1. 中文有效二元组匹配（已剔除 STOP_BIGRAMS 与双虚字）
-      const qBigrams = queryCjkBigrams(query);
       const cBigrams = cjkBigrams(candidateRaw);
       let bigHitCount = 0;
-      let bigTotal = 0;
       for (const [g, n] of qBigrams) {
-        bigTotal += n;
         const matched = Math.min(n, cBigrams.get(g) ?? 0);
         if (matched > 0) {
           cjkBigramHits += 1;
@@ -314,7 +338,6 @@ export function evaluateTrigger(tributary, { matchedTags = [], query = '' } = {}
       const bigramCoverage = bigTotal ? bigHitCount / bigTotal : 0;
 
       // 2. 英文/数字完整单词匹配（长度 >= 3，不拆 2 字母切片）
-      const qWords = asciiWords(query);
       const cWords = asciiWords(candidateRaw);
       for (const w of qWords) {
         if (cWords.has(w)) asciiWordHits += 1;
@@ -322,7 +345,6 @@ export function evaluateTrigger(tributary, { matchedTags = [], query = '' } = {}
       const wordCoverage = qWords.size ? asciiWordHits / qWords.size : 0;
 
       // 3. 中文内容字覆盖率
-      const qChars = new Set(contentChars(query));
       const cChars = new Set(contentChars(candidateRaw));
       let charHit = 0;
       for (const ch of qChars) {
@@ -663,6 +685,7 @@ export async function recallTributaries({
   // 3. 规则通道照常计算（与 V0.2.1 100% 一致）
   const ruleCandidates = [];
   const ruleById = new Map();
+  let preparedQuery;
 
   for (let idx = 0; idx < ruleEligiblePool.length; idx += 1) {
     if ((idx & 15) === 0 && isCancelled()) {
@@ -670,7 +693,8 @@ export async function recallTributaries({
     }
     if ((idx & 15) === 0 && retrievalBudget?.remaining() === 0) break;
     const { trib, readOnlyQuote } = ruleEligiblePool[idx];
-    const trig = evaluateTrigger(trib, { matchedTags, query });
+    preparedQuery ??= prepareRuleQuery(query, matchedTags);
+    const trig = scoreRuleTrigger(trib, preparedQuery);
     let rulePassed = true;
     if (trig.hitTags.length === 0) {
       // 无标签命中时：要求 textScore >= minTaglessTextScore (0.38) 且至少命中 2 个有效中文二元组或 1 个完整英文词
@@ -869,6 +893,12 @@ export async function recallTributaries({
       decay: x.decay,
     })),
   };
+  SEMANTIC_HIGH_BAND_IDS.set(
+    semanticMeta,
+    [...semRes.scoresById.values()]
+      .filter((entry) => entry.passReason === 'high_cosine')
+      .map((entry) => entry.id),
+  );
 
   // 6. 可选云端轻量 Rerank 精排（严格位于 240字短路、元讨论门与 flow_state==='active' 过滤之后）
   let rerankMeta = null;

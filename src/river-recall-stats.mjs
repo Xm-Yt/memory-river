@@ -8,9 +8,10 @@
  *     置 promotion_candidate = true（绝不自动写入 river-state.jsonl）。
  */
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { writeAtomicText } from './lib/atomic-text.mjs';
 
+import { isTributaryDeleted, withDeletionLedgerLock } from './river-deletions.mjs';
 import { enqueueWrite, resolveRiverRoot, waitForPendingWrite } from './river-store.mjs';
 
 export const RECALL_STATS_FILENAME = 'river-recall-stats.json';
@@ -89,13 +90,16 @@ export async function recordRecalls({
   root,
   statsPath,
   ids = [],
+  sources,
+  deletionRoot,
   nowMs = Date.now(),
   debounceMs = DEFAULT_DEBOUNCE_MS,
   phase = 'delivered',
 } = {}) {
   if (phase !== 'presented' && phase !== 'delivered') throw new RangeError('Invalid river recall phase');
+  const cleanSources = Array.isArray(sources) ? sources : null;
   const cleanIds = [...new Set(
-    (Array.isArray(ids) ? ids : [ids])
+    (cleanSources ? cleanSources.map((source) => source?.id) : Array.isArray(ids) ? ids : [ids])
       .map((x) => String(x ?? '').trim())
       .filter(Boolean),
   )];
@@ -103,14 +107,14 @@ export async function recordRecalls({
     return { ok: true, updated: [], skipped: 'empty_ids' };
   }
 
-  const filePath = resolveRecallStatsPath({ root, statsPath });
-  return enqueueWrite(filePath, async () => {
+  const filePath = resolve(resolveRecallStatsPath({ root, statsPath }));
+  const write = async (visibleIds) => {
     const stats = await readStatsFile(filePath);
     const nowIso = new Date(nowMs).toISOString();
     const today = formatCalendarDay(nowMs);
     const updated = [];
 
-    for (const id of cleanIds) {
+    for (const id of visibleIds) {
       const prev = stats[id] && typeof stats[id] === 'object' ? stats[id] : null;
       if (phase === 'presented') {
         if (Date.parse(prev?.last_presented_at ?? '') >= nowMs) continue;
@@ -166,6 +170,25 @@ export async function recordRecalls({
       await writeAtomicText(filePath, JSON.stringify(stats, null, 2) + '\n', { createParent: false });
     }
     return { ok: true, filePath, updated };
+  };
+
+  // Register synchronously on the file queue. Acquire the deletion governance
+  // lock only after this operation reaches the front of that queue.
+  return enqueueWrite(filePath, () => {
+    if (!cleanSources) return write(cleanIds);
+    const lockRoot = deletionRoot ?? root;
+    return withDeletionLedgerLock({ root: lockRoot, readOnly: true }, (index) => {
+      const visible = new Set(
+        cleanSources
+          .filter((source) => {
+            const conv = String(source?.conversation ?? '').trim();
+            return Boolean(conv) && !isTributaryDeleted(index, source, { conversation: conv });
+          })
+          .map((source) => String(source.id).trim()),
+      );
+      const visibleIds = cleanIds.filter((id) => visible.has(id));
+      return visibleIds.length ? write(visibleIds) : { ok: true, filePath, updated: [] };
+    });
   }, { createParent: false }).catch((error) => {
     // A queued stats write may outlive its River directory.
     if (error.code === 'ENOENT') return { ok: true, filePath, updated: [], skipped: 'missing_directory' };

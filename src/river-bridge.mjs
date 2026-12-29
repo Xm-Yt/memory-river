@@ -22,9 +22,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { createRiverStore, enqueueWrite } from './river-store.mjs';
+import { createRiverStore, enqueueWrite, validRiverFollowUp } from './river-store.mjs';
 import {
   CAUSALITY_TOLERANCE_MS,
+  getSemanticHighBandIds,
   isFutureTimestamp,
   isMetaOrLiteralQuery,
   isTributaryExpired,
@@ -46,7 +47,7 @@ import {
 } from './river-cold-archive.mjs';
 import { recordRecalls } from './river-recall-stats.mjs';
 import { createRiverRetrievalBudget } from './river-retrieval-budget.mjs';
-import { budgetRiverSections } from './river-context-budget.mjs';
+import { budgetRiverSections, RIVER_SECTION_SEPARATOR } from './river-context-budget.mjs';
 import { anchorLine, readLastSpokeAt, timeAnchorEnabled } from './lib/time-anchor.mjs';
 import { lastStretch as lastStretchOf, lastStretchNote } from './lib/last-stretch.mjs';
 import { attachMessageSpans, contextProvenance, messageRef } from './lib/context-provenance.mjs';
@@ -61,12 +62,134 @@ import { isMessageDeleted, isTributaryDeleted, loadDeletionIndex } from './river
 
 export const VALID_RIVER_MODES = new Set(['off', 'shadow', 'active']);
 export const MAX_RECENT_WINDOW_ANCHORS = 512;
+export const STATIC_SYSTEM_SECTION_NAMES = Object.freeze(new Set(['主河道']));
 const DEFAULT_NOW_MARK = '\n\n<!-- 上面是我的底子，下面是这一句 -->\n\n';
 export const RECENT_CHAR_BUDGET = 2500;
 export const RECENT_CHAR_LOW_WATER = 1800;
 export const RECENT_CHAR_HIGH_WATER = 3200;
+const OVERNIGHT_SECOND_TURN_MAX_CHARS = 240;
+const EARLIER_TODAY_MAX_ROWS = 6;
+const EARLIER_TODAY_MAX_CHARS = 800;
+const EARLIER_TODAY_ROW_MAX_CHARS = 160;
 const MEMORY_SEEKING_CUE =
   /还记得|记不记得|记得吗|上次|上回|之前说|以前|什么时候|我喜欢|我讨厌|忘了吗|忘了没|提过|说过吗|答应过|约好|那次|那件事|哪天|几号|多久前/u;
+
+const pendingRecallStats = new Set();
+const recallSourcesByTurn = new WeakMap();
+
+function startRecallStats(task) {
+  let promise;
+  try {
+    promise = Promise.resolve(task());
+  } catch (error) {
+    promise = Promise.reject(error);
+  }
+  const tracked = promise.catch(() => {}).finally(() => {
+    pendingRecallStats.delete(tracked);
+  });
+  pendingRecallStats.add(tracked);
+  return tracked;
+}
+
+/** 等待当前进程内已排队的异步召回统计写盘全部完成（供进程优雅停机使用）。 */
+export async function drainPendingRecallStats() {
+  while (pendingRecallStats.size > 0) {
+    await Promise.all([...pendingRecallStats]);
+  }
+}
+
+/**
+ * 影子判定：仅对最终预算裁剪后实际保留在提示词里的热项，
+ * 评估是否存在同一个「同会话、可见、活跃、非只读、去重后仍可呈现」的热项，
+ * 同时通过 active 高段语义门槛（rawCosine >= tCos）与 active 非降级精排门槛。
+ * 返回对象只包含判定与计数，绝不暴露候选或强项 ID。
+ */
+export function classifyHotColdGate({
+  conversation,
+  presentedHotItems = [],
+  recalledIds = null,
+  totalHotCount = null,
+  todayTopIds = new Set(),
+  deletionIndex = null,
+  semantic = null,
+  highBandIds = null,
+  rerank = null,
+} = {}) {
+  const items = Array.isArray(presentedHotItems) ? presentedHotItems : [];
+  const totalCount = Number.isInteger(totalHotCount) && totalHotCount >= 0 ? totalHotCount : items.length;
+  const highBandActive = semantic?.mode === 'active'
+    && !semantic?.degraded
+    && !semantic?.timedOut
+    && Boolean(semantic?.calledEmbedding);
+  const rerankActive = rerank?.mode === 'active'
+    && !rerank?.degraded
+    && !rerank?.timedOut
+    && Boolean(rerank?.calledRerank);
+  if (totalCount === 0 && items.length === 0) {
+    return {
+      hasHotHit: false,
+      wouldSkipCold: false,
+      reason: 'no_hot_hit',
+      strongHotCount: 0,
+      presentableHotCount: 0,
+      totalHotCount: 0,
+      highBandActive,
+      rerankActive,
+    };
+  }
+  const targetConv = String(conversation ?? '').trim();
+  const pinnedIds = todayTopIds instanceof Set ? todayTopIds : new Set();
+  const recalledIdSet = recalledIds instanceof Set
+    ? recalledIds
+    : Array.isArray(recalledIds)
+      ? new Set(recalledIds.map((id) => String(id ?? '').trim()).filter(Boolean))
+      : null;
+  const seenPresentableIds = new Set();
+  const presentable = items.filter((item) => {
+    const id = String(item?.id ?? '').trim();
+    if (!id || pinnedIds.has(id) || seenPresentableIds.has(id)) return false;
+    if (recalledIdSet && !recalledIdSet.has(id)) return false;
+    if (item?.readOnlyQuote) return false;
+    const trib = item?.tributary;
+    if (!trib || trib.flow_state !== 'active') return false;
+    if (!targetConv || String(trib.conversation ?? '').trim() !== targetConv) return false;
+    if (!deletionIndex || isTributaryDeleted(deletionIndex, trib, { conversation: targetConv })) return false;
+    seenPresentableIds.add(id);
+    return true;
+  });
+  const rawHighBandIds = Array.isArray(highBandIds) ? highBandIds : getSemanticHighBandIds(semantic);
+  const highBandIdSet = new Set(
+    highBandActive
+      ? rawHighBandIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+      : [],
+  );
+  const rerankPassedIdSet = new Set(
+    rerankActive && Array.isArray(rerank?.rerankPassedIds)
+      ? rerank.rerankPassedIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+      : [],
+  );
+  const strongHotCount = presentable
+    .map((item) => String(item.id).trim())
+    .filter((id) => highBandIdSet.has(id) && rerankPassedIdSet.has(id)).length;
+  let reason = 'weak_hot_hit';
+  if (strongHotCount > 0) reason = 'strong_hot_hit';
+  else if (presentable.length === 0) reason = 'no_presentable_hot_hit';
+  else if (!highBandActive && !rerankActive) reason = 'rule_or_unverified_only';
+  else if (!highBandActive) reason = 'semantic_high_band_inactive';
+  else if (!rerankActive) reason = 'rerank_inactive_or_degraded';
+  else if (presentable.some((item) => highBandIdSet.has(String(item.id).trim()))) reason = 'high_band_without_rerank';
+  else if (presentable.some((item) => rerankPassedIdSet.has(String(item.id).trim()))) reason = 'rerank_without_high_band';
+  return {
+    hasHotHit: true,
+    wouldSkipCold: strongHotCount > 0,
+    reason,
+    strongHotCount,
+    presentableHotCount: presentable.length,
+    totalHotCount: totalCount,
+    highBandActive,
+    rerankActive,
+  };
+}
 
 function resolveDefaultDataDir(env = process.env) {
   return env?.RIVER_DATA_DIR || join(process.cwd(), 'data');
@@ -560,6 +683,74 @@ export async function readTodayTopTributaries({
  * 3. active 模式独立拼装函数 composeRiver()：
  *    不改动旧 compose() 内部逻辑，组装纯净上下文并返回 100% 兼容的数据结构。
  */
+// Expand at most one hot hit using the visible snapshot only. Forks, revoked
+// tails and chains beyond the hop limit have no unambiguous outcome.
+function bindRiverFollowUp(sections, hits, byId, blocked, index, nowMs, conversation) {
+  const next = new Map();
+  for (const row of byId.values()) {
+    const id = row.follows_event_id;
+    if (!id || row.conversation !== conversation) continue;
+    next.set(id, next.has(id) ? null : row);
+  }
+  if (!next.size) return;
+  const visible = sections.flatMap((s) => s.rows ?? []).filter((r) => r.lane === 'river');
+  for (const hit of hits) {
+    const root = visible.find((r) => r.item.id === hit.id);
+    if (!root || hit.readOnlyQuote) continue;
+    const path = [];
+    let last = byId.get(hit.id);
+    while (last && next.has(last.id) && path.length < 3 && !blocked.has(last.id)) {
+      const child = next.get(last.id);
+      if (!child || !validRiverFollowUp(last, child, nowMs)
+          || isTributaryDeleted(index, child, { conversation })) {
+        break;
+      }
+      path.push(child);
+      last = child;
+    }
+    if (!path.length || next.has(last.id) || blocked.has(last.id)) continue;
+    const summary = String(last.summary ?? '').replace(/\s+/gu, ' ').trim();
+    const suffix = '｜后续：' + summary;
+    // Do not truncate an outcome mid-sentence.
+    if (!summary || suffix.length > 120) continue;
+    const follow = {
+      lane: 'river',
+      sourceConversation: conversation,
+      item: hits.find((item) => item.id === last.id) ?? {
+        id: last.id,
+        tributary: last,
+        eligibleForEffectiveRecall: false,
+      },
+      line: suffix,
+    };
+    // One budget row, two presented sources. Remove any duplicate hit.
+    const paired = { ...root, line: root.line + suffix, follow, path };
+    const existing = visible.find((r) => r.item.id === last.id);
+    // When the outcome already ranks higher, preserve that position.
+    const first = existing && visible.indexOf(existing) < visible.indexOf(root) ? existing : root;
+    for (let i = sections.length - 1; i >= 0; i -= 1) {
+      const section = sections[i];
+      if (!section.rows?.some((r) => r === root || (r.lane === 'river' && r.item.id === last.id))) continue;
+      let chars = 0;
+      const rows = [];
+      for (const row of section.rows) {
+        if (row !== first && (row === root || row === existing)) continue;
+        const retained = row === first ? paired : row;
+        chars += retained.line.length;
+        if (section.name === '记忆支流' && chars > 600) break;
+        rows.push(retained);
+      }
+      if (rows.length) sections[i] = makeRecallSection(section.name, section.heading, rows);
+      else sections.splice(i, 1);
+    }
+    return;
+  }
+}
+
+function presentedRows(section) {
+  return (section?.rows ?? []).flatMap((row) => (row.follow ? [row, row.follow] : [row]));
+}
+
 function makeRecallSection(name, heading, rows) {
   return { name, heading, rows, body: [heading, ...rows.map((row) => row.line)].join('\n'), trimable: true };
 }
@@ -687,15 +878,18 @@ async function buildCorePrefixSections({
   return { sections, todayTopIds };
 }
 
-/** 核心近几轮历史窗口组合（含删除过滤、跨日 lastStretch 与滞回截断锚点）。 */
+/** 核心近几轮历史窗口组合（含删除过滤、跨日 lastStretch、隔夜短续轮与滑窗断层桥接）。 */
 async function buildCoreRecentSections({
   conversation,
   isOwner,
+  isDesktop,
   blind,
+  probe,
   nowMs,
   mRoot,
   slug,
   store,
+  todayReadFailed,
   historyItems,
   historyFilter,
   deletionLedgerError,
@@ -706,8 +900,7 @@ async function buildCoreRecentSections({
   env,
 }) {
   const sections = [];
-  let recentMessages = [];
-  let recentRefs = [];
+  const recentRows = [];
   let lastInboundAt = 0;
 
   for (const item of historyItems) {
@@ -737,18 +930,54 @@ async function buildCoreRecentSections({
       if (at > lastInboundAt) lastInboundAt = at;
     }
     const speaker = resolveSpeaker(conversation, row, isOwner);
-    recentMessages.push(`${speaker}：${defaultInlineBody(body)}`);
-    recentRefs.push(messageRef(conversation, item));
+    const content = defaultInlineBody(body);
+    const sayMessageIds = Array.isArray(row.sayMessageIds)
+      ? row.sayMessageIds.map((id) => String(id ?? '').trim()).filter(Boolean)
+      : [];
+    recentRows.push({
+      line: `${speaker}：${content}`,
+      ref: messageRef(conversation, item),
+      rowId: String(row.id ?? '').trim(),
+      sayMessageIds,
+      message: { role: row.self ? 'assistant' : 'user', content },
+    });
   }
 
-  if (recentMessages.length === 0 && store && typeof store.listDates === 'function') {
+  const firstUserId = recentRows[0]?.rowId ?? '';
+  const isDirectReplyToFirst = Boolean(firstUserId)
+    && recentRows[1]?.sayMessageIds?.length === 1
+    && recentRows[1].sayMessageIds[0] === firstUserId;
+  const isShortFirstRoundTrip = !todayReadFailed
+    && isOwner
+    && isDesktop
+    && !blind
+    && recentRows.length === 2
+    && recentRows[0]?.message?.role === 'user'
+    && recentRows[1]?.message?.role === 'assistant'
+    && isDirectReplyToFirst
+    && (recentRows[0].line.length + recentRows[1].line.length) <= OVERNIGHT_SECOND_TURN_MAX_CHARS;
+  let usedShortFirstRoundTripOvernight = false;
+
+  if (!todayReadFailed && (recentRows.length === 0 || isShortFirstRoundTrip) && store && typeof store.listDates === 'function' && typeof store.readDate === 'function') {
     try {
       const overnight = await lastStretchOf({
-        store,
+        store: {
+          listDates: (...args) => store.listDates(...args),
+          readDate: async (...args) => {
+            const raw = await store.readDate(...args);
+            const list = Array.isArray(raw) ? raw : [];
+            if (deletionLedgerError || !deletionIndex?.count) return list;
+            return list.filter((entry) => !isMessageDeleted(deletionIndex, {
+              conversation,
+              messageId: (entry?.row ?? entry)?.id,
+            }));
+          },
+        },
         speakerFor: (conv, r) => resolveSpeaker(conv, r, isOwner),
         conversation,
         blind,
         maxLines: 8,
+        now: new Date(nowMs),
         historyFilter,
       });
       if (overnight) {
@@ -758,6 +987,9 @@ async function buildCoreRecentSections({
           lastStretchNote(conversation),
         ].join('\n');
         sections.push({ name: '上一次说到哪儿', chars: body.length, body, trimable: true });
+        if (recentRows.length > 0 && isShortFirstRoundTrip) {
+          usedShortFirstRoundTripOvernight = true;
+        }
       }
     } catch {
       /* ignore */
@@ -765,7 +997,7 @@ async function buildCoreRecentSections({
   }
 
   let timeAnchorLine = '';
-  if (timeAnchorEnabled(env) && recentMessages.length > 0) {
+  if (timeAnchorEnabled(env) && recentRows.length > 0) {
     try {
       const lastAt = await readLastSpokeAt({ memRoot: mRoot, slug });
       timeAnchorLine = anchorLine({ lastAt, nowMs, label: '上一句' });
@@ -776,40 +1008,73 @@ async function buildCoreRecentSections({
 
   // 分批滞回裁剪近几轮（保留 RECENT_CHAR_BUDGET 语义，用 1800~3200 滞回窗口避免每轮逐条踢最老 1 条）
   const convKey = String(conversation ?? 'desktop:main');
-  let keptLines = [...recentMessages];
-  let keptRefs = [...recentRefs];
-  if (keptLines.length === 0) {
-    recentWindowAnchors.delete(convKey);
+  let windowRows = [...recentRows];
+  let earlierRows = [];
+  if (windowRows.length === 0) {
+    if (!probe) recentWindowAnchors.delete(convKey);
   } else {
-    const anchorKeys = keptLines.map((line, i) => recentAnchorKeyOf(keptRefs[i], i, line));
+    const lines = windowRows.map((row) => row.line);
+    const anchorKeys = windowRows.map((row, i) => recentAnchorKeyOf(row.ref, i, row.line));
     const savedAnchor = recentWindowAnchors.get(convKey);
     let startIdx = savedAnchor ? anchorKeys.indexOf(savedAnchor) : -1;
 
     if (startIdx >= 0) {
-      const candidateChars = keptLines.slice(startIdx).join('\n').length;
+      const candidateChars = lines.slice(startIdx).join('\n').length;
       if (candidateChars > RECENT_CHAR_HIGH_WATER) {
         // 超过高水位（3200 字），一次性向前收缩到低水位（<= 1800 字）并更新锚点
-        startIdx = computeLowWaterStartIndex(keptLines, RECENT_CHAR_LOW_WATER, RECENT_CHAR_BUDGET);
-        recentWindowAnchors.set(convKey, anchorKeys[startIdx]);
+        startIdx = computeLowWaterStartIndex(lines, RECENT_CHAR_LOW_WATER, RECENT_CHAR_BUDGET);
+        if (!probe) recentWindowAnchors.set(convKey, anchorKeys[startIdx]);
       }
     } else {
-      const totalChars = keptLines.join('\n').length;
+      const totalChars = lines.join('\n').length;
       if (totalChars <= RECENT_CHAR_BUDGET) {
         startIdx = 0;
       } else {
-        startIdx = computeLowWaterStartIndex(keptLines, RECENT_CHAR_LOW_WATER, RECENT_CHAR_BUDGET);
+        startIdx = computeLowWaterStartIndex(lines, RECENT_CHAR_LOW_WATER, RECENT_CHAR_BUDGET);
       }
-      recentWindowAnchors.set(convKey, anchorKeys[startIdx]);
+      if (!probe) recentWindowAnchors.set(convKey, anchorKeys[startIdx]);
     }
 
-    keptLines = keptLines.slice(startIdx);
-    keptRefs = keptRefs.slice(startIdx);
+    if (startIdx > 0) earlierRows = windowRows.slice(0, startIdx);
+    windowRows = windowRows.slice(startIdx);
 
     // 极端兜底：单条最新消息本身就超过 RECENT_CHAR_HIGH_WATER 时，保留开头与结尾
-    if (keptLines.length === 1 && keptLines[0].length > RECENT_CHAR_HIGH_WATER) {
-      const truncated = truncateSingleOverlongLine(keptLines[0], keptRefs[0], RECENT_CHAR_BUDGET);
-      keptLines = [truncated.line];
-      keptRefs = [truncated.ref];
+    if (windowRows.length === 1 && windowRows[0].line.length > RECENT_CHAR_HIGH_WATER) {
+      const truncated = truncateSingleOverlongLine(windowRows[0].line, windowRows[0].ref, RECENT_CHAR_BUDGET);
+      windowRows = [{ ...windowRows[0], line: truncated.line, ref: truncated.ref }];
+    }
+  }
+
+  let hasEarlierTodayBridge = false;
+  if (isOwner && isDesktop && !blind && !todayReadFailed && earlierRows.length > 0) {
+    const pickedEarlier = [];
+    let usedChars = 0;
+    for (let i = earlierRows.length - 1; i >= 0 && pickedEarlier.length < EARLIER_TODAY_MAX_ROWS; i -= 1) {
+      const row = earlierRows[i];
+      const rawLine = String(row.line ?? '').trim();
+      if (!rawLine) continue;
+      const isTruncated = rawLine.length > EARLIER_TODAY_ROW_MAX_CHARS;
+      const line = isTruncated
+        ? `${rawLine.slice(0, EARLIER_TODAY_ROW_MAX_CHARS - 1)}…`
+        : rawLine;
+      const nextCost = usedChars + (pickedEarlier.length ? 1 : 0) + line.length;
+      if (nextCost > EARLIER_TODAY_MAX_CHARS && pickedEarlier.length > 0) break;
+      const ref = isTruncated && row.ref ? { ...row.ref, truncatedOriginal: true } : row.ref;
+      pickedEarlier.unshift({ line, ref });
+      usedChars = nextCost;
+    }
+    if (pickedEarlier.length > 0) {
+      const earlierHeading = '## 今天早些时候（刚滑出近几轮窗口的原文摘录）';
+      const earlierBody = [earlierHeading, ...pickedEarlier.map((row) => row.line)].join('\n');
+      sections.push({
+        name: '今天早些时候',
+        chars: earlierBody.length,
+        body: earlierBody,
+        trimable: true,
+        heading: earlierHeading,
+        rows: pickedEarlier,
+      });
+      hasEarlierTodayBridge = true;
     }
   }
 
@@ -819,20 +1084,35 @@ async function buildCoreRecentSections({
       ? `${assistantName} 是我，群成员各自标名`
       : `${assistantName} 是我，对方不是${userName}`;
   const keptHead = [`## 刚才聊到哪儿（${recentLabel}）`];
+  const keptLines = windowRows.map((row) => row.line);
+  const keptRefs = windowRows.map((row) => row.ref);
   const recentBody =
     keptLines.length > 0
       ? [...keptHead, ...keptLines].join('\n')
       : '## 刚才聊到哪儿\n（今天还没有记录）';
   sections.push(
     attachMessageSpans(
-      { name: '近几轮', chars: recentBody.length, body: recentBody, trimable: true,
-        heading: keptHead[0], rows: keptLines.map((line, index) => ({ line, ref: keptRefs[index] })) },
+      {
+        name: '近几轮',
+        chars: recentBody.length,
+        body: recentBody,
+        trimable: true,
+        heading: keptHead[0],
+        rows: windowRows.map((row) => ({ line: row.line, ref: row.ref, message: row.message })),
+      },
       keptLines,
       keptRefs,
     ),
   );
 
-  return { sections, lastInboundAt, timeAnchorLine };
+  return {
+    sections,
+    lastInboundAt,
+    timeAnchorLine,
+    windowRowCount: windowRows.length,
+    usedShortFirstRoundTripOvernight,
+    hasEarlierTodayBridge,
+  };
 }
 
 /** 核心记忆召回区（热支流 + 冷档案兜底 + 追问零命中诚实边界）。 */
@@ -1027,7 +1307,7 @@ async function buildCoreRecallSections({
     sections.push({ name: '记忆检索状态', chars: body.length, body, trimable: true });
   }
 
-  return { sections, recallRes, allRecalledItems, coldRes, effectiveColdMode };
+  return { sections, recallRes, allRecalledItems, snapshot, coldRes, effectiveColdMode };
 }
 
 /** 核心尾部区（系统事件 + 本轮附件元数据 + 时间 + 这一句）。 */
@@ -1168,6 +1448,9 @@ export async function composeRiver({
   sectionProviders = [],
   historyFilter = null,
   speakerFor = null,
+  nativeHistory = false,
+  staticSectionNames = null,
+  scheduleRecallStats = startRecallStats,
   env = process.env,
 } = {}) {
   const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
@@ -1195,9 +1478,20 @@ export async function composeRiver({
   const loadSnapshot = createRiverStore({ root: rRoot }).listAllTributaries()
     .then((rows) => ({ rows }), (error) => ({ error }));
 
-  const rawToday = store && typeof store.readToday === 'function'
-    ? await store.readToday(conversation).catch(() => [])
-    : [];
+  let todayReadFailed = false;
+  let rawToday = [];
+  if (store && typeof store.readToday === 'function') {
+    try {
+      const readRes = await store.readToday(conversation, new Date(nowMs));
+      if (Array.isArray(readRes)) {
+        rawToday = readRes;
+      } else {
+        todayReadFailed = true;
+      }
+    } catch {
+      todayReadFailed = true;
+    }
+  }
   const filteredToday = typeof historyFilter === 'function' ? historyFilter(rawToday) : rawToday;
   const historyItems = historyBeforeCurrentTurn(filteredToday, currentMessageIds);
 
@@ -1241,15 +1535,25 @@ export async function composeRiver({
   // 2. 可插拔 sectionProviders（按 placement 分发到 before-recent / after-recent / after-recall）
   const providedSections = await resolveSectionProviders(sectionProviders, providerContext);
 
-  // 3. 核心历史居中区（上一次说到哪儿 + 近几轮）
-  const { sections: recentSections, lastInboundAt, timeAnchorLine } = await buildCoreRecentSections({
+  // 3. 核心历史居中区（上一次说到哪儿 + 今天早些时候 + 近几轮）
+  const {
+    sections: recentSections,
+    lastInboundAt,
+    timeAnchorLine,
+    windowRowCount,
+    usedShortFirstRoundTripOvernight,
+    hasEarlierTodayBridge,
+  } = await buildCoreRecentSections({
     conversation,
     isOwner,
+    isDesktop,
     blind,
+    probe,
     nowMs,
     mRoot,
     slug,
     store,
+    todayReadFailed,
     historyItems,
     historyFilter,
     deletionLedgerError,
@@ -1265,6 +1569,7 @@ export async function composeRiver({
     sections: recallSections,
     recallRes,
     allRecalledItems,
+    snapshot,
     coldRes,
     effectiveColdMode,
   } = await buildCoreRecallSections({
@@ -1308,6 +1613,21 @@ export async function composeRiver({
     ...tailSections,
   ];
 
+  // 配对已核验的后续事件结果（仅从本轮可见快照展开，遇分叉或撤销尾段保持静默）
+  if (!deletionLedgerError && deletionIndex && Array.isArray(snapshot?.rows) && allRecalledItems.length > 0) {
+    const blockedFollowUps = new Set();
+    const visibleSnapshotById = new Map();
+    for (const row of snapshot.rows) {
+      if (!row || typeof row !== 'object') continue;
+      if (isTributaryDeleted(deletionIndex, row, { conversation: row.conversation })) {
+        if (row.follows_event_id) blockedFollowUps.add(row.follows_event_id);
+        continue;
+      }
+      visibleSnapshotById.set(row.id, row);
+    }
+    bindRiverFollowUp(sections, allRecalledItems, visibleSnapshotById, blockedFollowUps, deletionIndex, nowMs, conversation);
+  }
+
   const room = sectionBudget({
     costLimit: inputBudgetTokens,
     payloadLimit: payloadLimitTokens,
@@ -1317,47 +1637,205 @@ export async function composeRiver({
     env,
   });
   const limit = Math.max(0, Math.floor(Math.min(room.budget, inputBudgetTokens, room.room)));
-  const { kept, prompt, tokens, dropped, capped } = budgetRiverSections(sections, limit);
+  const finalizeBudget = (sectionList) => {
+    const result = budgetRiverSections(sectionList, limit);
+    let nextKept = result.kept;
+    let nextPrompt = result.prompt;
+    let nextTokens = result.tokens;
+    const nextDropped = [...result.dropped];
+    const nextCapped = [...result.capped];
+    let nextHistoryMessages = [];
+    if (nativeHistory) {
+      const history = nextKept.find((section) => section.name === '近几轮');
+      nextKept = nextKept.filter((section) => section !== history);
+      nextPrompt = nextKept.map((section) => section.body).join(RIVER_SECTION_SEPARATOR);
+      const rows = [...(history?.rows ?? [])];
+      // Each inserted message adds its serialized object and one comma to messages[].
+      const costs = rows.map(({ message }) => JSON.stringify(message).length + 1);
+      let historyWireChars = costs.reduce((total, chars) => total + chars, 0);
+      let start = 0;
+      while (start < rows.length && Math.ceil((nextPrompt.length + historyWireChars) / 1.3) > limit) {
+        historyWireChars -= costs[start];
+        start += 1;
+      }
+      nextTokens = Math.ceil((nextPrompt.length + historyWireChars) / 1.3);
+      const retainedRows = rows.slice(start);
+      nextHistoryMessages = retainedRows.map((row) => row.message);
+      if (retainedRows.length) {
+        const nativeRows = retainedRows.map((row) => ({ ...row, line: row.message.content }));
+        const body = nativeRows.map((row) => row.line).join('\n');
+        nextKept.push({ ...history, body, chars: historyWireChars, rows: nativeRows });
+        if (start) nextCapped.push(`近几轮（messages） ${rows.length}→${retainedRows.length} 条`);
+      } else if (history) {
+        nextDropped.push(history.name);
+      }
+    }
+    const recentCount = nextKept.find((section) => section.name === '近几轮')?.rows?.length ?? 0;
+    return {
+      kept: nextKept,
+      prompt: nextPrompt,
+      tokens: nextTokens,
+      dropped: nextDropped,
+      capped: nextCapped,
+      historyMessages: nextHistoryMessages,
+      recentCount,
+    };
+  };
+
+  const sectionsWithoutEarlier = hasEarlierTodayBridge
+    ? sections.filter((section) => section.name !== '今天早些时候')
+    : sections;
+  let baselineBudget = finalizeBudget(sectionsWithoutEarlier);
+  if (usedShortFirstRoundTripOvernight
+      && baselineBudget.kept.some((section) => section.name === '上一次说到哪儿')
+      && baselineBudget.recentCount < windowRowCount) {
+    const withoutOvernight = finalizeBudget(sectionsWithoutEarlier.filter((section) => section.name !== '上一次说到哪儿'));
+    if (withoutOvernight.recentCount > baselineBudget.recentCount || baselineBudget.recentCount === 0) {
+      baselineBudget = { ...withoutOvernight, dropped: [...withoutOvernight.dropped, '上一次说到哪儿'] };
+    }
+  }
+  let finalBudget = baselineBudget;
+  if (hasEarlierTodayBridge) {
+    const candidateSections = baselineBudget.kept.some((section) => section.name === '上一次说到哪儿')
+      ? sections
+      : sections.filter((section) => section.name !== '上一次说到哪儿' || !usedShortFirstRoundTripOvernight);
+    const withEarlier = finalizeBudget(candidateSections);
+    const keptEarlier = withEarlier.kept.some((section) => section.name === '今天早些时候');
+    const baselineKeptByName = new Map(baselineBudget.kept.map((section) => [section.name, section.body]));
+    const withEarlierByName = new Map(withEarlier.kept.map((section) => [section.name, section.body]));
+    const preservesBaseline = withEarlier.recentCount >= baselineBudget.recentCount
+      && [...baselineKeptByName.entries()].every(([name, body]) => withEarlierByName.get(name) === body);
+    if (keptEarlier && preservesBaseline) {
+      finalBudget = withEarlier;
+    } else if (!baselineBudget.dropped.includes('今天早些时候')) {
+      finalBudget = { ...baselineBudget, dropped: [...baselineBudget.dropped, '今天早些时候'] };
+    }
+  }
+
+  const { kept, prompt, tokens, dropped, capped, historyMessages } = finalBudget;
   const retainedHot = kept.find((section) => section.name === '记忆支流');
+  if (coldRes && !deletionLedgerError && deletionIndex) {
+    const recalledIdSet = new Set(allRecalledItems.map((item) => String(item?.id ?? '').trim()).filter(Boolean));
+    const presentedHotItems = retainedHot
+      ? presentedRows(retainedHot)
+        .map((row) => row.item)
+        .filter((item) => recalledIdSet.has(String(item?.id ?? '').trim()))
+      : [];
+    const gate = classifyHotColdGate({
+      conversation,
+      presentedHotItems,
+      recalledIds: recalledIdSet,
+      totalHotCount: allRecalledItems.length,
+      todayTopIds,
+      deletionIndex,
+      semantic: recallRes.semantic,
+      rerank: recallRes.rerank,
+    });
+    coldRes.hotColdGate = gate;
+    if (!probe && gate.hasHotHit) {
+      const gateAuditFile = join(rRoot, 'cold-gate-shadow-audit.jsonl');
+      void appendJsonlLine(gateAuditFile, {
+        at: new Date(nowMs).toISOString(),
+        nowMs,
+        conversation,
+        queryChars: String(text ?? '').trim().length,
+        coldMode: effectiveColdMode,
+        actualSkippedReason: coldRes.skippedReason ?? null,
+        wouldSkipCold: gate.wouldSkipCold,
+        reason: gate.reason,
+        presentableHotCount: gate.presentableHotCount,
+        totalHotCount: gate.totalHotCount,
+        strongHotCount: gate.strongHotCount,
+        highBandActive: gate.highBandActive,
+        rerankActive: gate.rerankActive,
+      }).catch(() => {});
+    }
+  }
+
   const retainedTopIds = new Set(
-    (kept.find((section) => section.name === '今日置顶')?.rows ?? [])
+    kept.filter((section) => section.name === '今日置顶')
+      .flatMap(presentedRows)
       .map((row) => String(row?.item?.id ?? '').trim())
       .filter(Boolean),
   );
   const retainedRecalledViaTop = allRecalledItems.filter((item) => retainedTopIds.has(String(item?.id ?? '').trim()));
   const retainedRiverItems = [...new Map(
-    [...(retainedHot?.rows.map((row) => row.item) ?? []), ...retainedRecalledViaTop]
+    [...(retainedHot ? presentedRows(retainedHot).map((row) => row.item) : []), ...retainedRecalledViaTop]
       .filter((item) => String(item?.id ?? '').trim())
       .map((item) => [String(item.id).trim(), item]),
   ).values()];
   const retainedCold = kept.find((section) => section.name === '冷档案回忆');
-  const actualMemoryHits = [...new Map(kept.flatMap((section) => section.rows ?? [])
-    .filter((row) => row.lane && row.item?.id)
-    .map((row) => {
-      const source = row.lane + ':' + row.item.id;
-      return [source, { source, messageId: null, sourceConversation: row.sourceConversation, workingFocus: false }];
-    })).values()];
-  const actualMemorySources = actualMemoryHits.map((hit) => hit.source);
-  const injectedRecallIds = actualMemorySources.map((source) => source.slice(source.indexOf(':') + 1));
-  if (!probe && tokens <= limit && injectedRecallIds.length) {
-    void recordRecalls({ root: rRoot, ids: injectedRecallIds, nowMs, phase: 'presented' }).catch((error) => {
-      console.warn('[river-recall-stats]', error?.code || 'RECALL_STATS_WRITE_ERROR');
+  const actualMemoryEntryMap = new Map();
+  for (const row of kept.flatMap(presentedRows)) {
+    if (!row.lane || !row.item?.id) continue;
+    const source = row.lane + ':' + row.item.id;
+    if (actualMemoryEntryMap.has(source)) continue;
+    const record = row.item?.tributary ?? row.item?.record ?? row.item;
+    actualMemoryEntryMap.set(source, {
+      hit: { source, messageId: null, sourceConversation: row.sourceConversation, workingFocus: false },
+      recallSource: {
+        id: String(row.item.id).trim(),
+        conversation: String(record?.conversation ?? row.sourceConversation ?? conversation ?? '').trim(),
+        ...(record?.fact_key !== undefined ? { fact_key: record.fact_key } : {}),
+        ...(record?.fact_fingerprint !== undefined ? { fact_fingerprint: record.fact_fingerprint } : {}),
+        ...(record?.source_message_id !== undefined ? { source_message_id: record.source_message_id } : {}),
+        ...(record?.source_message_key !== undefined ? { source_message_key: record.source_message_key } : {}),
+      },
     });
   }
-  const retainedSections = kept.map((section) => section.name === '近几轮' && section.rows.length
+  const actualMemoryHits = [...actualMemoryEntryMap.values()].map((entry) => entry.hit);
+  const recallSources = [...actualMemoryEntryMap.values()].map((entry) => entry.recallSource);
+  const actualMemorySources = actualMemoryHits.map((hit) => hit.source);
+  const injectedRecallIds = actualMemorySources.map((source) => source.slice(source.indexOf(':') + 1));
+  if (!probe && tokens <= limit && recallSources.length) {
+    void scheduleRecallStats(() => recordRecalls({
+      root: rRoot,
+      deletionRoot: rRoot,
+      sources: recallSources,
+      nowMs,
+      phase: 'presented',
+    }).catch((error) => {
+      console.warn('[river-recall-stats]', error?.code || 'RECALL_STATS_WRITE_ERROR');
+    }));
+  }
+  const retainedSections = kept.map((section) => (section.name === '近几轮' || section.name === '今天早些时候') && section.rows?.length
     ? attachMessageSpans(section, section.rows.map((row) => row.line), section.rows.map((row) => row.ref))
     : section);
   const totalRecallCandidates = new Set([
     ...recallRes.items.map((item) => 'river:' + item.id),
     ...(effectiveColdMode === 'active' ? (coldRes?.items ?? []).map((item) => 'cold:' + item.id) : []),
-    ...(sections.find((section) => section.name === '今日置顶')?.rows ?? []).map((row) => 'river:' + row.item.id),
+    ...sections.filter((section) => section.name === '今日置顶').flatMap(presentedRows).map((row) => 'river:' + row.item.id),
+    ...sections.filter((section) => section.name === '记忆支流').flatMap(presentedRows).map((row) => 'river:' + row.item.id),
   ]).size;
+
+  const effectiveStaticNames = staticSectionNames
+    ? new Set([...STATIC_SYSTEM_SECTION_NAMES, ...staticSectionNames])
+    : STATIC_SYSTEM_SECTION_NAMES;
+  const systemLayout = (() => {
+    const turnKept = kept.find((section) => section.name === '这一句');
+    if (!nativeHistory || !turnKept) return null;
+    const promptSections = kept.filter((section) => section.name !== '近几轮' && section.name !== '这一句');
+    const staticSections = promptSections.filter((section) => section.static === true || effectiveStaticNames.has(section.name));
+    const dynamicSections = promptSections.filter((section) => !(section.static === true || effectiveStaticNames.has(section.name)));
+    if (!staticSections.length || !dynamicSections.length) return null;
+    const rawTurnBody = String(turnKept.body ?? '');
+    const userTurnPrompt = rawTurnBody.startsWith(nowMark)
+      ? rawTurnBody.slice(nowMark.length).trim()
+      : rawTurnBody.trim();
+    return {
+      staticSystemPrompt: staticSections.map((section) => section.body).join(RIVER_SECTION_SEPARATOR),
+      dynamicSystemPrompt: dynamicSections.map((section) => section.body).join(RIVER_SECTION_SEPARATOR) + RIVER_SECTION_SEPARATOR + nowMark,
+      userTurnPrompt,
+    };
+  })();
 
   const composed = {
     conversation,
     prompt,
+    ...(systemLayout ? { systemLayout } : {}),
+    ...(nativeHistory ? { historyMessages } : {}),
     sections: retainedSections.map(({ name, chars }) => ({ name, chars })),
-    reflectionRules: probe ? [] : retainedSections.flatMap(section => section.reflectionRules ?? []),
+    reflectionRules: probe ? [] : retainedSections.flatMap((section) => section.reflectionRules ?? []),
     budget: {
       tokens,
       limit,
@@ -1410,7 +1888,7 @@ export async function composeRiver({
       skipped: 'river-mode',
       error: null,
     },
-    recent: kept.find((section) => section.name === '近几轮')?.rows.length ?? 0,
+    recent: kept.find((section) => section.name === '近几轮')?.rows?.length ?? 0,
     river: {
       mode: 'active',
       items: retainedRiverItems,
@@ -1429,6 +1907,10 @@ export async function composeRiver({
       } : coldRes } : {}),
     },
   };
+
+  if (recallSources.length) {
+    recallSourcesByTurn.set(composed.river, recallSources);
+  }
 
   if (!probe && typeof logUsage === 'function') {
     void Promise.resolve(logUsage(composed)).catch(() => {});
@@ -1466,6 +1948,7 @@ export async function runRiverPostTurn({
   llmJudge,
   allowAutoDamp = false,
   allowAutoSupersede,
+  scheduleRecallStats = startRecallStats,
 } = {}) {
   try {
     const resolvedDataDir = dataDir ?? resolveDefaultDataDir(env);
@@ -1573,9 +2056,23 @@ export async function runRiverPostTurn({
     }
 
     if (mode === 'active') {
-      if (String(assistantText ?? '').trim() && composed?.river?.injectedRecallIds?.length) {
-        await recordRecalls({ root: rRoot, ids: composed.river.injectedRecallIds, nowMs, phase: 'delivered' })
-          .catch((error) => console.warn('[river-recall-stats]', error?.code || 'RECALL_STATS_WRITE_ERROR'));
+      const trackedSources = recallSourcesByTurn.get(composed?.river);
+      const deliveredSources = trackedSources?.length
+        ? trackedSources
+        : (Array.isArray(composed?.river?.injectedRecallIds)
+          ? composed.river.injectedRecallIds
+            .map((id) => String(id ?? '').trim())
+            .filter(Boolean)
+            .map((id) => ({ id, conversation }))
+          : []);
+      if (String(assistantText ?? '').trim() && deliveredSources.length) {
+        await scheduleRecallStats(() => recordRecalls({
+          root: rRoot,
+          deletionRoot: rRoot,
+          sources: deliveredSources,
+          nowMs,
+          phase: 'delivered',
+        }).catch((error) => console.warn('[river-recall-stats]', error?.code || 'RECALL_STATS_WRITE_ERROR')));
       }
       const recalledItems = Array.isArray(composed?.river?.items) ? composed.river.items : [];
       if (recalledItems.length === 0) {
